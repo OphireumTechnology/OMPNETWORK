@@ -879,8 +879,8 @@ export class AIVoiceService {
             }
 
             if (msg.type === 'turn_complete') {
-              if (this.status !== 'disconnected') {
-                this.setStatus('idle');
+              if (this.status !== 'disconnected' && this.activePlaybackSources.size === 0) {
+                this.setStatus(this.isMicMuted ? 'idle' : 'listening');
               }
               return;
             }
@@ -991,7 +991,7 @@ export class AIVoiceService {
     source.onended = () => {
       this.activePlaybackSources.delete(source);
       if (this.activePlaybackSources.size === 0 && this.status === 'speaking') {
-        this.setStatus('idle');
+        this.setStatus(this.isMicMuted ? 'idle' : 'listening');
       }
     };
     source.start(startTime);
