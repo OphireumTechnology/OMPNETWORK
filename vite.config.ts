@@ -4,14 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {defineConfig, type Plugin} from 'vite';
 
-const FORBIDDEN_PUBLIC_DIR_NAMES = new Set(['aistudio', 'playwright-report', 'test-results']);
+const FORBIDDEN_PUBLIC_DIR_NAMES = new Set(['aistudio', 'playwright-report', 'test-results', 'private']);
 const FORBIDDEN_PUBLIC_FILE_PATTERNS = [
   /^Paste_/i,
   /^\.env(\..+)?$/i,
   /\.(log|dump|sql|bak)$/i,
+  /brand[-_ ]?board/i,
+  /OPHIREUM_OFFICIAL_BRAND/i,
 ];
 const FORBIDDEN_PUBLIC_SECRET_REGEX =
-  /SUPABASE_SERVICE_ROLE_KEY|ADMIN_BOOTSTRAP_PASSWORD|ADMIN_SESSION_SECRET|PORTAL_SIGNING_SECRET|RESEND_API_KEY|GOOGLE_SERVICE_ACCOUNT|XENDIT_SECRET_KEY|PAYMONGO_SECRET_KEY|MAYA_SECRET_KEY|PAYPAL_CLIENT_SECRET|GOTYME_API_SECRET|CARD_GATEWAY_SECRET_KEY/;
+  /SUPABASE_SERVICE_ROLE_KEY|ADMIN_BOOTSTRAP_PASSWORD|ADMIN_SESSION_SECRET|PORTAL_SIGNING_SECRET|RESEND_API_KEY|GOOGLE_SERVICE_ACCOUNT|XENDIT_SECRET_KEY|PAYMONGO_SECRET_KEY|MAYA_SECRET_KEY|PAYPAL_CLIENT_SECRET|GOTYME_API_SECRET|CARD_GATEWAY_SECRET_KEY|Official Brand Board & Design Standard|Inspect Brand Board|ophireum-brand-board\.png/;
 
 function ophireumPublicAssetHygiene(): Plugin {
   const sanitizeAndVerifyDist = (distDir: string) => {

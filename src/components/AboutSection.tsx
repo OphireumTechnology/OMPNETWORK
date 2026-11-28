@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  Building, Phone, Eye, Check, Target,
+  Building, Phone, Check, Target,
   Compass, UserCheck, ExternalLink, FileCheck,
   Maximize2, X, ShieldAlert, BadgeCheck
 } from 'lucide-react';
@@ -12,7 +12,6 @@ interface AboutSectionProps {
 }
 
 export const AboutSection: React.FC<AboutSectionProps> = ({ onOpenPortal: _onOpenPortal }) => {
-  const [showBrandBoardModal, setShowBrandBoardModal] = useState(false);
   const [showCertificateModal, setShowCertificateModal] = useState(false);
 
   return (
@@ -303,35 +302,6 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ onOpenPortal: _onOpe
 
         </div>
 
-        {/* Brand Board Reference Banner */}
-        <div className="mt-10 rounded-2xl bg-gradient-to-r from-[#111827] via-[#0B1220] to-[#111827] border border-slate-700/80 p-6 sm:p-8 flex flex-col lg:flex-row items-center justify-between gap-6">
-          <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-            <div className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-700 shrink-0">
-              <img
-                src={COMPANY_CONFIG.brandBoardUrl}
-                alt="Brand Board Reference"
-                className="w-full h-full object-cover"
-                loading="lazy"
-              />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-mono text-[#00C2C7] uppercase">Official Brand Board & Design Standard</span>
-              <h4 className="text-base font-bold text-white break-words">Graphite #111827 · Technology Cyan #00C2C7 · Silver Gray #F3F4F6</h4>
-              <p className="text-xs text-slate-400 mt-1">
-                Visual identity standard approved for corporate media, technological interfaces, and digital broadcasts.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={() => setShowBrandBoardModal(true)}
-            className="px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white border border-slate-600 hover:border-[#00C2C7] rounded-lg transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5 text-[#00C2C7]" />
-            <span>Inspect Brand Board</span>
-          </button>
-        </div>
-
         {/* Corporate Governance Standards */}
         <div className="mt-14">
           <div className="max-w-2xl mb-8">
@@ -439,34 +409,6 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ onOpenPortal: _onOpe
               </button>
             </div>
 
-          </div>
-        </div>
-      )}
-
-      {/* Brand Board Modal */}
-      {showBrandBoardModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="relative max-w-4xl w-full max-h-[90vh] bg-[#111827] border border-slate-700 rounded-2xl overflow-hidden flex flex-col shadow-2xl">
-            <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-white">OPHIREUM Multimedia Tech Brand Board</h3>
-                <p className="text-xs text-slate-400">Official visual reference asset for color scheme, typography & technology styling</p>
-              </div>
-              <button
-                onClick={() => setShowBrandBoardModal(false)}
-                className="px-3 py-1 text-xs font-semibold text-slate-300 hover:text-white border border-slate-700 rounded-md cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <div className="p-4 sm:p-6 overflow-auto flex items-center justify-center bg-[#0B1220]">
-              <img
-                src={COMPANY_CONFIG.brandBoardUrl}
-                alt="OPHIREUM Multimedia Tech Brand Board (1)"
-                className="w-full max-h-[70vh] object-contain rounded-lg border border-slate-800"
-                loading="lazy"
-              />
-            </div>
           </div>
         </div>
       )}

@@ -103,9 +103,12 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const lastProcessedNonceRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const voiceErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Setup Voice Service Callbacks
   useEffect(() => {
+    isMountedRef.current = true;
     aiVoiceService.setCallbacks({
       onStatusChange: (status) => {
         setVoiceStatus(status);
@@ -189,11 +192,22 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
       },
       onError: (err) => {
         setVoiceError(err);
-        setTimeout(() => setVoiceError(null), 7000);
+        if (voiceErrorTimerRef.current) {
+          clearTimeout(voiceErrorTimerRef.current);
+        }
+        voiceErrorTimerRef.current = setTimeout(() => {
+          voiceErrorTimerRef.current = null;
+          setVoiceError(null);
+        }, 7000);
       },
     });
 
     return () => {
+      isMountedRef.current = false;
+      if (voiceErrorTimerRef.current) {
+        clearTimeout(voiceErrorTimerRef.current);
+        voiceErrorTimerRef.current = null;
+      }
       aiVoiceService.stopSession();
     };
   }, []);
@@ -267,12 +281,18 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         setVoiceLifecycle(aiVoiceService.getLifecycleState());
         setIsMicMuted(aiVoiceService.getIsMicMuted());
         setIsSpeakerMuted(aiVoiceService.getIsSpeakerMuted());
-        const devices = await aiVoiceService.listAudioInputDevices();
-        setAudioDevices(devices);
         setSelectedDeviceId(aiVoiceService.getSelectedDeviceId());
+        // Enumerate audio devices asynchronously so WebKit/iPad active voice controls mount immediately
+        void aiVoiceService.listAudioInputDevices(1500).then((devices) => {
+          if (isMountedRef.current) {
+            setAudioDevices(devices);
+          }
+        });
       }
     } finally {
-      setIsVoiceStarting(false);
+      if (isMountedRef.current) {
+        setIsVoiceStarting(false);
+      }
     }
   };
 

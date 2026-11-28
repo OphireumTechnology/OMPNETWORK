@@ -24,6 +24,7 @@
     "test:migrations": "node --import tsx --test tests/postgres-migrations.test.ts",
     "test:pg": "node --import tsx --test tests/native-postgres-integration.test.ts",
     "smoke:prod": "node scripts/prod-smoke-check.mjs",
+    "security:sql": "node scripts/check-sql-security.mjs",
     "sbom": "node scripts/generate-release-manifest.mjs",
     "test:e2e": "playwright test",
     "test:e2e:list": "playwright test --list"

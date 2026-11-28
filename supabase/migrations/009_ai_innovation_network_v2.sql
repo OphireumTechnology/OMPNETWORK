@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Migration 009: OPHIREUM AI INNOVATION NETWORK 2.0 — Additive Enterprise Expansion
 -- Strictly non-destructive. Preserves migrations 000–008 and all existing data.
--- Zero permissive USING (true) RLS policies.
+-- Zero permissive always-true RLS policies.
 -- ============================================================================
 
 -- 1. Expand funding classification constraints to all 9 segregated categories (Section 13)
@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS public.innovation_state_snapshots (
 );
 
 -- ============================================================================
--- STRICT ROW-LEVEL SECURITY (ZERO USING (true) POLICIES)
+-- STRICT ROW-LEVEL SECURITY (NO PERMISSIVE ALWAYS-TRUE POLICIES)
 -- ============================================================================
 ALTER TABLE public.innovation_businesses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.innovation_academy_instructors ENABLE ROW LEVEL SECURITY;
@@ -255,7 +255,7 @@ ALTER TABLE public.innovation_evidence_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.innovation_agent_evaluations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.innovation_state_snapshots ENABLE ROW LEVEL SECURITY;
 
--- Service-role & admin management policies (explicit role check, never USING (true))
+-- Service-role & admin management policies (explicit role check, never unconditionally open)
 DO $$
 DECLARE
   tbl TEXT;

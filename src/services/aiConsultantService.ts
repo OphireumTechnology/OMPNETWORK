@@ -261,6 +261,31 @@ export const aiConsultantService = {
     }
 
     // Local catalog-grounded fallback if backend is unreachable
+    if (
+      /\b(official\s+)?brand\s*board\b|\binspect\s+brand\s*board\b|\bophireum[-_ ]brand[-_ ]board\b|\b(graphite\s*#111827|technology\s*cyan\s*#00c2c7|silver\s*gray\s*#f3f4f6|gold\s*#d4af37)\b/i.test(
+        trimmed
+      ) ||
+      (/\b(brand(?:ing)?\s*(manual|book|guidelines?|spec|specifications?|standards?|documentation)|visual\s+identity\s+standards?|corporate\s+(color|design)\s+(spec|specifications?|standards?)|logo\s+(construction|spacing)\s+guidelines?|hex(adecimal)?\s+(color\s+)?(codes?|spec|specifications?))\b/i.test(
+        trimmed
+      ) &&
+        /\b(ophireum|ompnetwork|your\s+(own|company|corporate|internal)|internal\s+(corporate\s+)?(brand|branding|design))\b/i.test(
+          trimmed
+        ))
+    ) {
+      return {
+        aiMessage: {
+          id: msgId,
+          sender: 'ai',
+          text: 'Internal corporate branding and design documentation is restricted to authorized personnel. For approved media or corporate identity materials, please contact OPHIREUM MULTIMEDIA PRODUCTION.',
+          timestamp: now,
+          stage: 'recommendation',
+          recommendedServiceIds: [],
+          quickReplies: ['Explore Services', 'Schedule Consultation'],
+        },
+        updatedState,
+      };
+    }
+
     const localMatches = matchCatalogLocally(
       `${trimmed} ${updatedState.requirements.category} ${updatedState.requirements.businessProblem}`,
       3

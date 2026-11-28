@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import { AdminRole } from '../db/types';
 import { redactSensitiveText } from '../resilience';
+import { isRestrictedBrandingDocument } from './brandingConfidentiality';
 
 export type RetrievalMode =
   | 'LIVE_SEMANTIC_RETRIEVAL'
@@ -623,11 +624,20 @@ export class CentralKnowledgeService {
       throw new Error('Document contains no indexable text after sanitization.');
     }
 
-    const tenantScope = (
-      input.tenantScope ||
-      input.tenantUserId ||
-      (input.visibility === 'internal_admin' ? 'ophireum_internal' : 'public')
-    ).trim();
+    const isRestrictedBrandingDoc = isRestrictedBrandingDocument({
+      title: input.title,
+      sourceRef: input.sourceRef,
+      category: input.category,
+      content: sanitized,
+    });
+
+    const tenantScope = isRestrictedBrandingDoc
+      ? 'ophireum_internal'
+      : (
+          input.tenantScope ||
+          input.tenantUserId ||
+          (input.visibility === 'internal_admin' ? 'ophireum_internal' : 'public')
+        ).trim();
     const existingSameTitle = this.documents.find(
       (d) =>
         d.title.toLowerCase() === input.title.trim().toLowerCase() &&
@@ -641,6 +651,12 @@ export class CentralKnowledgeService {
         : tenantScope === 'ophireum_internal'
           ? INTERNAL_STAFF_ROLES
           : ['customer', ...INTERNAL_STAFF_ROLES];
+
+    const effectiveAllowedRoles: KnowledgeDocumentRecord['allowedRoles'] = isRestrictedBrandingDoc
+      ? INTERNAL_STAFF_ROLES
+      : input.allowedRoles && input.allowedRoles.length > 0
+        ? input.allowedRoles
+        : defaultRoles;
 
     const uploader = input.uploadedBy || input.createdBy || 'system';
     const hasHighRiskSensitiveLeak =
@@ -662,7 +678,7 @@ export class CentralKnowledgeService {
       version,
       status,
       approvalStatus: status,
-      allowedRoles: input.allowedRoles && input.allowedRoles.length > 0 ? input.allowedRoles : defaultRoles,
+      allowedRoles: effectiveAllowedRoles,
       content: sanitized,
       chunkCount: 0,
       uploadedBy: uploader,
@@ -837,6 +853,9 @@ export class CentralKnowledgeService {
     const authorizedChunks = this.chunks.filter((chunk) => {
       const doc = this.documents.find((d) => d.id === chunk.documentId);
       if (!doc || doc.status !== 'approved') return false;
+      if ((!isAdminActor || !options?.includeInternal) && isRestrictedBrandingDocument(doc)) {
+        return false;
+      }
       if (options?.category && doc.category !== options.category) return false;
       if (options?.sourceRef && doc.sourceRef !== options.sourceRef) return false;
 
@@ -953,6 +972,9 @@ export class CentralKnowledgeService {
         .filter((chunk) => {
           const doc = this.documents.find((d) => d.id === chunk.documentId);
           if (!doc || doc.status !== 'approved') return false;
+          if ((!isAdminActor || !options?.includeInternal) && isRestrictedBrandingDocument(doc)) {
+            return false;
+          }
           if (options?.category && doc.category !== options.category) return false;
           if (chunk.tenantScope !== 'public') {
             if (chunk.tenantScope === 'ophireum_internal') {

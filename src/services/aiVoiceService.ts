@@ -135,6 +135,8 @@ export class AIVoiceService {
   private currentAudioUrl: string | null = null;
   private currentUtterance: SpeechSynthesisUtterance | null = null;
   private speakAbortController: AbortController | null = null;
+  private sessionAbortController: AbortController | null = null;
+  private speechSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 
   private isSpeakerMuted = false;
   private isMicMuted = false;
@@ -190,12 +192,18 @@ export class AIVoiceService {
     return this.selectedDeviceId;
   }
 
-  public async listAudioInputDevices(): Promise<AudioInputDeviceOption[]> {
+  public async listAudioInputDevices(timeoutMs = 1500): Promise<AudioInputDeviceOption[]> {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
       return [];
     }
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
+      const devices = await Promise.race<MediaDeviceInfo[]>([
+        navigator.mediaDevices.enumerateDevices(),
+        new Promise<MediaDeviceInfo[]>((resolve) => {
+          timer = setTimeout(() => resolve([]), timeoutMs);
+        }),
+      ]);
       return devices
         .filter((d) => d.kind === 'audioinput')
         .map((d, idx) => ({
@@ -204,6 +212,8 @@ export class AIVoiceService {
         }));
     } catch {
       return [];
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -354,8 +364,32 @@ export class AIVoiceService {
       }
 
       let stream: MediaStream;
+      let gumTimer: ReturnType<typeof setTimeout> | null = null;
+      let gumTimedOut = false;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        const gumPromise = navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        // Ensure late-resolving tracks after a timeout or stopSession are immediately released
+        void gumPromise.then(
+          (lateStream) => {
+            if (gumTimedOut || this.isStaleSession(gen)) {
+              lateStream?.getTracks?.().forEach((track) => track.stop());
+            }
+          },
+          () => {
+            // handled by await below
+          }
+        );
+        stream = await Promise.race([
+          gumPromise,
+          new Promise<never>((_, reject) => {
+            gumTimer = setTimeout(() => {
+              gumTimedOut = true;
+              const timeoutErr = new Error('Microphone acquisition timed out.');
+              timeoutErr.name = 'TimeoutError';
+              reject(timeoutErr);
+            }, 8000);
+          }),
+        ]);
       } catch (micErr) {
         if (prewarmedCtx && prewarmedCtx.state !== 'closed') {
           try {
@@ -365,6 +399,8 @@ export class AIVoiceService {
           }
         }
         throw micErr;
+      } finally {
+        if (gumTimer) clearTimeout(gumTimer);
       }
 
       if (this.isStaleSession(gen)) {
@@ -482,11 +518,23 @@ export class AIVoiceService {
         headers['X-Session-Token'] = this.sessionToken;
       }
 
+      let sessionTimer: ReturnType<typeof setTimeout> | null = null;
       try {
+        const controller = new AbortController();
+        this.sessionAbortController = controller;
+        sessionTimer = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // ignore
+          }
+        }, 4000);
+
         const res = await fetch(apiUrl('/api/voice/session'), {
           method: 'POST',
           headers,
           body: JSON.stringify({ language: this.language, sessionId: this.sessionId }),
+          signal: controller.signal,
         });
         if (this.isStaleSession(gen)) {
           return false;
@@ -521,6 +569,9 @@ export class AIVoiceService {
         this.callbacks.onDegradedNotice?.(
           'Voice backend connection degraded. Using local fallback mode; text chat remains available.'
         );
+      } finally {
+        if (sessionTimer) clearTimeout(sessionTimer);
+        this.sessionAbortController = null;
       }
 
       // Attempt native bidirectional WebSocket (/api/voice/live) when browser supports WebSocket & Gemini is configured
@@ -585,7 +636,9 @@ export class AIVoiceService {
                 ? 'Voice consultation requires a secure HTTPS connection. Text consultation remains active.'
                 : errName === 'NotSupportedError'
                   ? 'Real-time microphone capture is not supported in this browser. Text consultation remains active.'
-                  : 'Could not initialize audio input. Returning to text chat.';
+                  : errName === 'TimeoutError'
+                    ? 'Microphone initialization timed out. Please retry or continue with text consultation.'
+                    : 'Could not initialize audio input. Returning to text chat.';
       this.callbacks.onError?.(msg);
       this.stopSession();
       return false;
@@ -667,6 +720,9 @@ export class AIVoiceService {
     }
     if (this.workletNode) {
       try {
+        if (this.workletNode.port) {
+          this.workletNode.port.onmessage = null;
+        }
         this.workletNode.disconnect();
       } catch {
         // ignore
@@ -675,6 +731,7 @@ export class AIVoiceService {
     }
     if (this.scriptProcessor) {
       try {
+        this.scriptProcessor.onaudioprocess = null;
         this.scriptProcessor.disconnect();
       } catch {
         // ignore
@@ -683,6 +740,7 @@ export class AIVoiceService {
     }
     if (this.captureAudioContext && this.captureAudioContext.state !== 'closed') {
       try {
+        this.captureAudioContext.onstatechange = null;
         void this.captureAudioContext.close();
       } catch {
         // ignore
@@ -703,10 +761,22 @@ export class AIVoiceService {
     if (!this.captureAudioContext || this.isStaleSession(gen)) return;
     const ctx = this.captureAudioContext;
 
-    // Prefer AudioWorkletNode for low-latency off-main-thread 16kHz PCM framing
+    // Prefer AudioWorkletNode for low-latency off-main-thread 16kHz PCM framing.
+    // Bounded with a 1200ms timeout because headless WebKit / suspended Safari audio threads
+    // can otherwise stall addModule() indefinitely without resolving or rejecting.
     if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      let workletTimer: ReturnType<typeof setTimeout> | null = null;
       try {
-        await ctx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
+        const addModulePromise = ctx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
+        void addModulePromise.catch(() => {
+          // prevent unhandled rejection if timeout settles first
+        });
+        await Promise.race([
+          addModulePromise,
+          new Promise<never>((_, reject) => {
+            workletTimer = setTimeout(() => reject(new Error('AudioWorklet addModule timeout')), 1200);
+          }),
+        ]);
         if (this.isStaleSession(gen) || this.captureAudioContext !== ctx) return;
         const worklet = new AudioWorkletNode(ctx, 'ophireum-pcm-capture', {
           processorOptions: { targetSampleRate: 16000 },
@@ -734,35 +804,54 @@ export class AIVoiceService {
         return;
       } catch {
         // Fall through cleanly to ScriptProcessorNode fallback
+      } finally {
+        if (workletTimer) clearTimeout(workletTimer);
       }
     }
 
-    // Legacy ScriptProcessorNode fallback for older browsers without AudioWorklet
+    // Legacy ScriptProcessorNode fallback for older browsers or stalled AudioWorklet threads
     if (typeof ctx.createScriptProcessor === 'function') {
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      const ratio = ctx.sampleRate / 16000;
-      processor.onaudioprocess = (ev) => {
-        if (this.isMicMuted || !this.liveWsActive || !this.liveWs || this.liveWs.readyState !== WebSocket.OPEN) {
-          return;
+      try {
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        const ratio = ctx.sampleRate / 16000;
+        processor.onaudioprocess = (ev) => {
+          if (
+            this.isStaleSession(gen) ||
+            this.isMicMuted ||
+            !this.liveWsActive ||
+            !this.liveWs ||
+            this.liveWs.readyState !== WebSocket.OPEN
+          ) {
+            return;
+          }
+          const input = ev.inputBuffer.getChannelData(0);
+          const outLen = Math.max(1, Math.floor(input.length / ratio));
+          const pcm = new Int16Array(outLen);
+          for (let i = 0; i < outLen; i += 1) {
+            const s = Math.max(-1, Math.min(1, input[Math.min(input.length - 1, Math.floor(i * ratio))]));
+            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          }
+          this.liveWs.send(
+            JSON.stringify({
+              type: 'audio_chunk',
+              data: arrayBufferToBase64(pcm.buffer),
+              mimeType: 'audio/pcm;rate=16000',
+            })
+          );
+        };
+        source.connect(processor);
+        if (typeof ctx.createGain === 'function') {
+          const silentSink = ctx.createGain();
+          silentSink.gain.value = 0;
+          processor.connect(silentSink);
+          silentSink.connect(ctx.destination);
+        } else {
+          processor.connect(ctx.destination);
         }
-        const input = ev.inputBuffer.getChannelData(0);
-        const outLen = Math.max(1, Math.floor(input.length / ratio));
-        const pcm = new Int16Array(outLen);
-        for (let i = 0; i < outLen; i += 1) {
-          const s = Math.max(-1, Math.min(1, input[Math.min(input.length - 1, Math.floor(i * ratio))]));
-          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        this.liveWs.send(
-          JSON.stringify({
-            type: 'audio_chunk',
-            data: arrayBufferToBase64(pcm.buffer),
-            mimeType: 'audio/pcm;rate=16000',
-          })
-        );
-      };
-      source.connect(processor);
-      processor.connect(ctx.destination);
-      this.scriptProcessor = processor;
+        this.scriptProcessor = processor;
+      } catch {
+        // Non-fatal: HTTP fallback & live mic track remain active
+      }
     }
   }
 
@@ -1064,6 +1153,15 @@ export class AIVoiceService {
     this.setLifecycleState('ENDING');
     this.cancelSpeech();
 
+    if (this.sessionAbortController) {
+      try {
+        this.sessionAbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.sessionAbortController = null;
+    }
+
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = null;
@@ -1102,6 +1200,9 @@ export class AIVoiceService {
 
     if (this.workletNode) {
       try {
+        if (this.workletNode.port) {
+          this.workletNode.port.onmessage = null;
+        }
         this.workletNode.disconnect();
       } catch {
         // ignore
@@ -1111,6 +1212,7 @@ export class AIVoiceService {
 
     if (this.scriptProcessor) {
       try {
+        this.scriptProcessor.onaudioprocess = null;
         this.scriptProcessor.disconnect();
       } catch {
         // ignore
@@ -1330,13 +1432,22 @@ export class AIVoiceService {
     };
 
     if (this.serverGeminiAvailable && typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      let speakFetchTimer: ReturnType<typeof setTimeout> | null = null;
       try {
-        this.speakAbortController = new AbortController();
+        const controller = new AbortController();
+        this.speakAbortController = controller;
+        speakFetchTimer = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // ignore
+          }
+        }, 6000);
         const res = await fetch(apiUrl('/api/voice/speak'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText.slice(0, 600), language: this.language }),
-          signal: this.speakAbortController.signal,
+          signal: controller.signal,
         });
         if (this.isStaleSession(gen)) return;
         if (res.ok) {
@@ -1375,6 +1486,8 @@ export class AIVoiceService {
         }
       } catch (err: any) {
         if (err?.name === 'AbortError' || this.isStaleSession(gen)) return;
+      } finally {
+        if (speakFetchTimer) clearTimeout(speakFetchTimer);
       }
     }
 
@@ -1392,6 +1505,18 @@ export class AIVoiceService {
       onDone();
       return;
     }
+
+    let settled = false;
+    const finishOnce = () => {
+      if (settled) return;
+      settled = true;
+      if (this.speechSafetyTimer) {
+        clearTimeout(this.speechSafetyTimer);
+        this.speechSafetyTimer = null;
+      }
+      this.currentUtterance = null;
+      if (!this.isStaleSession(gen)) onDone();
+    };
 
     try {
       const utterance = new SpeechSynthesisUtterance(cleanText);
@@ -1412,19 +1537,18 @@ export class AIVoiceService {
         if (enVoice) utterance.voice = enVoice;
       }
 
-      utterance.onend = () => {
-        this.currentUtterance = null;
-        if (!this.isStaleSession(gen)) onDone();
-      };
-      utterance.onerror = () => {
-        this.currentUtterance = null;
-        if (!this.isStaleSession(gen)) onDone();
-      };
+      utterance.onend = finishOnce;
+      utterance.onerror = finishOnce;
+
+      // Safety timer: headless WebKit / Safari may silently drop utterance onend/onerror callbacks
+      const estimatedMs = Math.min(18_000, Math.max(3500, cleanText.length * 75));
+      this.speechSafetyTimer = setTimeout(() => {
+        finishOnce();
+      }, estimatedMs);
 
       window.speechSynthesis.speak(utterance);
     } catch {
-      this.currentUtterance = null;
-      if (!this.isStaleSession(gen)) onDone();
+      finishOnce();
     }
   }
 
@@ -1446,6 +1570,10 @@ export class AIVoiceService {
 
   public cancelSpeech() {
     this.flushPcmPlaybackQueue();
+    if (this.speechSafetyTimer) {
+      clearTimeout(this.speechSafetyTimer);
+      this.speechSafetyTimer = null;
+    }
     if (this.speakAbortController) {
       try {
         this.speakAbortController.abort();
@@ -1456,7 +1584,11 @@ export class AIVoiceService {
     }
     this.cleanupCurrentAudio();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
       this.currentUtterance = null;
     }
   }
@@ -1608,6 +1740,18 @@ export class AIVoiceService {
   private generateLocalConsultantResponse(input: string): string {
     const isFilipino = this.language.startsWith('fil');
     const lower = input.toLowerCase();
+
+    if (
+      /\b(official\s+)?brand\s*board\b|\binspect\s+brand\s*board\b|\bophireum[-_ ]brand[-_ ]board\b/i.test(input) ||
+      (/\b(brand(?:ing)?\s*(manual|guidelines?|standards?|documentation)|visual\s+identity\s+standards?|corporate\s+(color|design)\s+(spec|specifications?|standards?)|hex(adecimal)?\s+(color\s+)?(codes?|spec|specifications?))\b/i.test(
+        input
+      ) &&
+        /\b(ophireum|ompnetwork|your\s+(own|company|corporate|internal)|internal\s+(corporate\s+)?(brand|branding|design))\b/i.test(
+          input
+        ))
+    ) {
+      return 'Internal corporate branding and design documentation is restricted to authorized personnel. For approved media or corporate identity materials, please contact OPHIREUM MULTIMEDIA PRODUCTION.';
+    }
 
     if (lower.includes('price') || lower.includes('cost') || lower.includes('budget')) {
       return isFilipino

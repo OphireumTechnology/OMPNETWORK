@@ -18,7 +18,6 @@ export interface CompanyConfig {
   mobileLink: string;
   configurableEmail: string;
   logoUrl: string;
-  brandBoardUrl: string;
   dtiCertificateUrl: string;
   dti: DtiRegistration;
   address: {
@@ -39,7 +38,6 @@ const baseUrl = (typeof import.meta !== 'undefined' && import.meta.env && import
   : './';
 
 export const LOGO_URL = BRAND_ASSETS.primaryLogo;
-export const BRAND_BOARD_URL = `${baseUrl}branding/ophireum-brand-board.png`;
 export const DTI_CERTIFICATE_URL = `${baseUrl}images/dti-business-registration.png`;
 
 export const COMPANY_CONFIG: CompanyConfig = {
@@ -50,7 +48,6 @@ export const COMPANY_CONFIG: CompanyConfig = {
   mobileLink: 'tel:+639179668814',
   configurableEmail: 'contact@ophireummultimedia.com',
   logoUrl: LOGO_URL,
-  brandBoardUrl: BRAND_BOARD_URL,
   dtiCertificateUrl: DTI_CERTIFICATE_URL,
   dti: {
     businessName: 'OPHIREUM MULTIMEDIA PRODUCTION',

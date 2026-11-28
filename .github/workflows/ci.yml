@@ -35,10 +35,10 @@ jobs:
       - name: ESLint AST validation (zero errors and zero warnings)
         run: npm run lint
 
-      - name: Run unit, security, AI workforce, conversation persistence, and Phase 31-46 tests
-        run: npm run test:unit && npm run test:security
+      - name: Run full unit, security, innovation, navigation, AI workforce, voice & Phase 31-46 suites
+        run: npm test
 
-      - name: Run real PostgreSQL 16 (PGlite) Migration 000-007, native PG integration & DR drill suites
+      - name: Run real PostgreSQL 16 (PGlite) Migration 000-009, native PG integration & DR drill suites
         run: npm run test:migrations && npm run test:pg
 
       - name: Build production frontend and permanent backend server bundle
@@ -55,24 +55,17 @@ jobs:
 
       - name: Static secret, SQL RLS, live-payments & raw-body webhook hygiene gate
         run: |
-          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY|RESEND_API_KEY|MFA_ENCRYPTION_KEY" src/components src/portal src/admin src/legal; then
+          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY|RESEND_API_KEY|MFA_ENCRYPTION_KEY" src/components src/portal src/admin src/legal src/innovation; then
             echo "Forbidden server secret identifier detected in client source!"
             exit 1
           fi
-          if grep -rnE "USING \(true\)" supabase/; then
-            echo "Forbidden permissive RLS policy USING (true) detected in supabase/!"
-            exit 1
-          fi
-          if grep -rnE "live_payments_enabled.*true" supabase/; then
-            echo "Forbidden live_payments_enabled=true default detected in SQL migrations!"
-            exit 1
-          fi
+          node scripts/check-sql-security.mjs
           if [ -d public/assets/aistudio ] || [ -d dist/assets/aistudio ]; then
             echo "Forbidden development assets/aistudio directory detected in public/ or dist/!"
             exit 1
           fi
-          if find public dist -maxdepth 4 -type f -name 'Paste_*' 2>/dev/null | grep -q .; then
-            echo "Forbidden Paste_* development transcript detected in public/ or dist/!"
+          if find public dist -maxdepth 4 -type f \( -name 'Paste_*' -o -iname '*brand-board*' -o -iname '*brand_board*' -o -iname '*OPHIREUM_OFFICIAL_BRAND*' \) 2>/dev/null | grep -q .; then
+            echo "Forbidden development transcript or INTERNAL_ONLY branding file detected in public/ or dist/!"
             exit 1
           fi
           if grep -rnE "rawBody \|\| JSON\.stringify\(req\.body" src/server/; then
@@ -116,7 +109,7 @@ jobs:
       - name: Install dependencies cleanly from package-lock.json
         run: npm ci --include=optional --no-audit --no-fund
 
-      - name: Execute standalone Migrations 000-007 against live PostgreSQL 16 TCP service
+      - name: Execute standalone Migrations 000-009 against live PostgreSQL 16 TCP service
         env:
           DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
           DATABASE_SSL: 'false'
@@ -157,7 +150,7 @@ jobs:
             npx playwright test e2e/public-and-ai.spec.ts --project=webkit-desktop --project=tablet --retries=0
           done
 
-      - name: Execute Playwright Multi-Browser Desktop, Tablet & Mobile E2E Suite (45 tests)
+      - name: Execute Playwright Multi-Browser Desktop, Tablet, Mobile & Navigation E2E Suite
         run: npm run test:e2e
 
       - name: Upload compact Playwright JSON results summary

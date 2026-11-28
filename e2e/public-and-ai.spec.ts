@@ -91,10 +91,20 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
     await expect(page).toHaveTitle(/OPHIREUM/i);
     await expect(page.locator('body')).toContainText(/OPHIREUM MULTIMEDIA PRODUCTION/i);
 
-    // Verify no forbidden secret strings leaked in rendered DOM
+    // Verify no forbidden secret strings or internal corporate branding disclosures leaked in rendered DOM
     const bodyHtml = await page.content();
     expect(bodyHtml).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
     expect(bodyHtml).not.toContain('ADMIN_SESSION_SECRET');
+    const visibleText = await page.locator('body').innerText();
+    expect(visibleText).not.toMatch(/Official Brand Board & Design Standard/i);
+    expect(visibleText).not.toMatch(/Inspect Brand Board/i);
+    expect(visibleText).not.toContain('Graphite #111827');
+    expect(visibleText).not.toContain('Technology Cyan #00C2C7');
+    expect(visibleText).not.toContain('Gold #D4AF37');
+
+    // Verify restricted internal brand board path cannot be retrieved directly
+    const brandBoardRes = await page.request.get('/branding/ophireum-brand-board.png');
+    expect([403, 404]).toContain(brandBoardRes.status());
 
     // Verify zero horizontal overflow on desktop, tablet, and mobile viewports (with offending-element diagnostics)
     const overflowAudit = await page.evaluate(() => {

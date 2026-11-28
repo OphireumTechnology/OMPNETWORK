@@ -14,6 +14,10 @@ import { AiConversationStore } from './conversationService';
 import { GoogleCalendarService } from '../services/calendarService';
 import { TransactionalEmailService } from '../services/emailService';
 import type { InnovationRepository } from '../innovation/innovationRepository';
+import {
+  isRestrictedBrandingDocumentRequest,
+  RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+} from './brandingConfidentiality';
 
 export interface ReceptionistToolContext {
   sessionId: string; // external sessionKey
@@ -347,6 +351,18 @@ export class ReceptionistToolExecutor {
     const query = sanitizePlainText(args.query, 400);
     if (!query) {
       return { ok: false, toolName: 'search_company_knowledge', error: 'Search query is required.' };
+    }
+    if (ctx.actorRole !== 'admin' && isRestrictedBrandingDocumentRequest(query)) {
+      return {
+        ok: true,
+        toolName: 'search_company_knowledge',
+        data: {
+          hitCount: 0,
+          restricted: true,
+          policyMessage: RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+          hits: [],
+        },
+      };
     }
     const category = sanitizePlainText(args.category, 50) || undefined;
     const hits = await this.deps.knowledgeService.search(query, {
