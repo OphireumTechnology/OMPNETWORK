@@ -38,7 +38,7 @@ import { SupabasePortalRepository } from './portal/supabasePortalRepository';
 import { PostgresPortalRepository } from './portal/postgresPortalRepository';
 import { createPortalRouter } from './portal/portalRoutes';
 import { buildAdminSessionCookieHeader } from './auth';
-import { DistributedRateLimiter } from './rateLimiter';
+import { createPostgresRateLimitBackend, DistributedRateLimiter } from './rateLimiter';
 import { CentralKnowledgeService } from './ai/knowledgeService';
 import { EnterpriseAiWorkforceService } from './ai/workforceService';
 import { createAdminCommandRouter } from './routes/adminRoutes';
@@ -262,20 +262,26 @@ export function createApp(deps: AppDependencies = {}): {
         })
       : null;
 
+  const rateLimiterOptions = sharedPgPool?.isConfigured
+    ? { customBackend: createPostgresRateLimitBackend(sharedPgPool), supabaseClient: null }
+    : undefined;
   const inquiryLimiter = new DistributedRateLimiter(
     'inquiry',
     15 * 60 * 1000,
-    deps.rateLimitMaxOverride ?? 12
+    deps.rateLimitMaxOverride ?? 12,
+    rateLimiterOptions
   );
   const aiLimiter = new DistributedRateLimiter(
     'ai',
     5 * 60 * 1000,
-    deps.rateLimitMaxOverride ?? 30
+    deps.rateLimitMaxOverride ?? 30,
+    rateLimiterOptions
   );
   const adminLoginLimiter = new DistributedRateLimiter(
     'admin_login',
     15 * 60 * 1000,
-    deps.rateLimitMaxOverride ?? 10
+    deps.rateLimitMaxOverride ?? 10,
+    rateLimiterOptions
   );
   const processedResendWebhookIds = new Set<string>();
   const conversationStore: AiConversationStore =
@@ -2131,7 +2137,7 @@ Tone & Voice Rules:
   // Text-to-Speech via Gemini TTS (returns 503 honestly if GEMINI_API_KEY is unconfigured)
   app.post('/api/voice/speak', async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
-    if (!aiLimiter.check(clientIp)) {
+    if (!(await aiLimiter.checkDistributed(clientIp)).allowed) {
       res.status(429).json({ error: 'Rate limit exceeded for voice synthesis.' });
       return;
     }

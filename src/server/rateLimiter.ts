@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { PgQueryable } from './db/postgresPool';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -9,6 +10,25 @@ export interface RateLimitResult {
 
 export interface RateLimitBackend {
   checkAndIncrement(bucketKey: string, windowMs: number, maxHits: number): Promise<RateLimitResult>;
+}
+
+export function createPostgresRateLimitBackend(db: PgQueryable): RateLimitBackend {
+  return {
+    async checkAndIncrement(bucketKey, windowMs, maxHits) {
+      const { rows } = await db.query<{ allowed: boolean; current_hits: number; remaining: number }>(
+        'SELECT * FROM public.check_and_increment_rate_limit($1, $2, $3)',
+        [bucketKey, windowMs, maxHits]
+      );
+      const result = rows[0];
+      if (!result) throw new Error('PostgreSQL rate limiter returned no decision.');
+      return {
+        allowed: result.allowed,
+        currentHits: result.current_hits,
+        remaining: result.remaining,
+        backend: 'postgres_distributed',
+      };
+    },
+  };
 }
 
 /**
@@ -100,7 +120,11 @@ export class DistributedRateLimiter {
   public async checkDistributed(key: string): Promise<RateLimitResult> {
     const bucketKey = `${this.namespace}:${key}`;
     if (this.customBackend) {
-      return this.customBackend.checkAndIncrement(bucketKey, this.windowMs, this.maxRequests);
+      try {
+        return await this.customBackend.checkAndIncrement(bucketKey, this.windowMs, this.maxRequests);
+      } catch {
+        return this.checkLocal(key);
+      }
     }
     if (this.supabase) {
       try {

@@ -25,6 +25,7 @@ import {
   SUPPORTED_GEMINI_MODELS,
 } from '../src/server/ai/providerGovernance';
 import { evaluateSystemReadiness } from '../src/server/configValidator';
+import { createPostgresRateLimitBackend, DistributedRateLimiter } from '../src/server/rateLimiter';
 import { applyMigrationsWithQueryable } from '../scripts/run-migrations.mjs';
 
 interface StartedServer {
@@ -136,6 +137,18 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
     await rawQueryable.query(`UPDATE public.schema_migrations SET sha256_checksum = $1 WHERE version = '007'`, [
       originalSha,
     ]);
+  });
+
+  it('shares rate-limit counters across replicas without a Supabase client', async () => {
+    const options = { customBackend: createPostgresRateLimitBackend(poolManager), supabaseClient: null };
+    const replicaA = new DistributedRateLimiter('native-test', 60_000, 2, options);
+    const replicaB = new DistributedRateLimiter('native-test', 60_000, 2, options);
+    const key = crypto.randomUUID();
+    assert.deepEqual(await replicaA.checkDistributed(key), {
+      allowed: true, currentHits: 1, remaining: 1, backend: 'postgres_distributed',
+    });
+    assert.equal((await replicaB.checkDistributed(key)).remaining, 0);
+    assert.equal((await replicaA.checkDistributed(key)).allowed, false);
   });
 
   it('executes PostgresDatabaseRepository CRUD, idempotency, appointment slot conflict 409, and audit log persistence', async () => {
@@ -611,6 +624,10 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
       const liveBody = (await liveRes.json()) as any;
       assert.equal(liveBody.ok, true);
       assert.equal(liveBody.status, 'alive');
+
+      const readyRes = await fetch(`${srv.baseUrl}/api/ready`);
+      assert.equal(readyRes.status, 200);
+      assert.equal((await readyRes.json()).checks.database.schemaReady, true);
 
       const verRes = await fetch(`${srv.baseUrl}/api/version`);
       assert.equal(verRes.status, 200);
