@@ -11,9 +11,14 @@ const PortalRouterContext = createContext<PortalRouterContextValue | null>(null)
 
 export function getCurrentPortalLocation(): { pathname: string; search: string } {
   if (typeof window === 'undefined') return { pathname: '/', search: '' };
-  // Support hash fallback (#/portal/..., #/admin/..., #/legal/...) for static GitHub Pages deployments
+  // Support hash fallback (#/portal/..., #/admin/..., #/legal/..., #/innovation/...) for static GitHub Pages deployments
   const hash = window.location.hash || '';
-  if (hash.startsWith('#/portal') || hash.startsWith('#/admin') || hash.startsWith('#/legal')) {
+  if (
+    hash.startsWith('#/portal') ||
+    hash.startsWith('#/admin') ||
+    hash.startsWith('#/legal') ||
+    hash.startsWith('#/innovation')
+  ) {
     const clean = hash.slice(1);
     const [p, s = ''] = clean.split('?');
     return { pathname: p, search: s ? `?${s}` : '' };
@@ -36,6 +41,11 @@ export function isLegalRoute(pathname?: string): boolean {
   return target === '/legal' || target.startsWith('/legal/');
 }
 
+export function isInnovationRoute(pathname?: string): boolean {
+  const target = pathname ?? getCurrentPortalLocation().pathname;
+  return target === '/innovation' || target.startsWith('/innovation/');
+}
+
 export function navigateToAppPath(to: string, replace = false) {
   if (typeof window === 'undefined') return;
   const cleanTarget = to.startsWith('/') ? to : `/${to}`;
@@ -46,13 +56,20 @@ export function navigateToAppPath(to: string, replace = false) {
   const isSpaSubApp =
     cleanTarget.startsWith('/portal') ||
     cleanTarget.startsWith('/admin') ||
-    cleanTarget.startsWith('/legal');
+    cleanTarget.startsWith('/legal') ||
+    cleanTarget.startsWith('/innovation');
 
   if (isStaticPagesHost && isSpaSubApp) {
     const nextHash = `#${cleanTarget}`;
     if (replace) window.history.replaceState(null, '', nextHash);
     else window.history.pushState(null, '', nextHash);
-  } else if (cleanTarget === '/' && (window.location.hash.startsWith('#/portal') || window.location.hash.startsWith('#/admin') || window.location.hash.startsWith('#/legal'))) {
+  } else if (
+    cleanTarget === '/' &&
+    (window.location.hash.startsWith('#/portal') ||
+      window.location.hash.startsWith('#/admin') ||
+      window.location.hash.startsWith('#/legal') ||
+      window.location.hash.startsWith('#/innovation'))
+  ) {
     if (replace) window.history.replaceState(null, '', window.location.pathname);
     else window.history.pushState(null, '', window.location.pathname);
   } else {

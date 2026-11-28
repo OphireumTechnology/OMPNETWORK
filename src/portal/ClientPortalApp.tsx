@@ -44,6 +44,7 @@ import {
   PortalOrganizationPage,
   PortalPrivacyPage,
 } from './pages/ExtendedPortalPages';
+import { PortalInnovationPage } from './pages/InnovationPortalPage';
 
 const PUBLIC_PORTAL_ROUTES = new Set([
   '/portal/login',
@@ -128,6 +129,7 @@ const PortalRouteSwitch: React.FC = () => {
   if (normalized === '/portal/downloads') return <PortalDownloadsPage />;
   if (normalized === '/portal/consultations') return <PortalConsultationsPage />;
   if (normalized === '/portal/consultant') return <PortalConsultantPage />;
+  if (normalized === '/portal/innovation') return <PortalInnovationPage />;
   if (normalized === '/portal/privacy') return <PortalPrivacyPage />;
   if (normalized === '/portal/security') return <PortalSecurityPage />;
   if (normalized === '/portal/settings') return <PortalSettingsPage />;

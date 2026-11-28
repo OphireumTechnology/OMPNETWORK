@@ -13,6 +13,7 @@ import { CentralKnowledgeService } from './knowledgeService';
 import { AiConversationStore } from './conversationService';
 import { GoogleCalendarService } from '../services/calendarService';
 import { TransactionalEmailService } from '../services/emailService';
+import type { InnovationRepository } from '../innovation/innovationRepository';
 
 export interface ReceptionistToolContext {
   sessionId: string; // external sessionKey
@@ -212,6 +213,18 @@ export const RECEPTIONIST_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       },
     },
   },
+  {
+    name: 'discover_innovation_programs',
+    description:
+      'Search OPHIREUM AI Innovation Network 1.0 centers, AI Academy courses, open workshops, and prospective funding tracks while clearly distinguishing operational vs pilot programs and prospective vs verified funding.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: 'Topic such as academy, research, business enablement, community, responsible AI, or funding.' },
+      },
+      required: ['query'],
+    },
+  },
 ];
 
 function hashToken(raw: string): string {
@@ -235,6 +248,7 @@ export class ReceptionistToolExecutor {
       conversationStore: AiConversationStore;
       calendarService: GoogleCalendarService;
       emailService: TransactionalEmailService;
+      innovationRepo?: InnovationRepository;
     }
   ) {}
 
@@ -270,6 +284,8 @@ export class ReceptionistToolExecutor {
         return this.escalateToHuman(args, ctx);
       case 'summarize_conversation':
         return this.summarizeConversation(args, ctx);
+      case 'discover_innovation_programs':
+        return this.discoverInnovationPrograms(args);
       default:
         return {
           ok: false,
@@ -949,6 +965,47 @@ export class ReceptionistToolExecutor {
         messageCount: messages.length,
         checkpointId: checkpoint.id,
         summary: checkpoint.summaryText,
+      },
+    };
+  }
+
+  private async discoverInnovationPrograms(args: Record<string, unknown>): Promise<ReceptionistToolResult> {
+    const query = sanitizePlainText(args.query, 300).toLowerCase();
+    const repo = this.deps.innovationRepo;
+    if (!repo) {
+      return {
+        ok: true,
+        toolName: 'discover_innovation_programs',
+        data: {
+          overviewPath: '/innovation',
+          note: 'OPHIREUM AI Innovation Network 1.0 is accessible at /innovation.',
+        },
+      };
+    }
+    const tokens = query.split(/\W+/).filter((t) => t.length >= 2);
+    const programs = repo.listPrograms().filter((p) => {
+      if (tokens.length === 0) return true;
+      const hay = `${p.name} ${p.division} ${p.summary} ${p.highlights.join(' ')}`.toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+    const matchedPrograms = programs.length > 0 ? programs : repo.listPrograms();
+    return {
+      ok: true,
+      toolName: 'discover_innovation_programs',
+      data: {
+        overviewPath: '/innovation',
+        programs: matchedPrograms.map((p) => ({
+          code: p.code,
+          name: p.name,
+          operationalStatus: p.operationalStatus,
+          routePath: p.routePath,
+          summary: p.summary,
+        })),
+        openWorkshopsCount: repo.listWorkshops().filter((w) => w.status === 'open').length,
+        academyCoursesCount: repo.listCourses().length,
+        trackedFundingOpportunitiesCount: repo.listFundingOpportunities().length,
+        fundingDisclaimer:
+          'All tracked external funding programs are prospective opportunities only; no unverified awards or partner endorsements are claimed.',
       },
     };
   }

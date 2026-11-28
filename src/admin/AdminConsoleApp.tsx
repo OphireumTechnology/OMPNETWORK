@@ -17,11 +17,13 @@ import {
   Users,
   AlertCircle,
   BookOpen,
+  Landmark,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { COMPANY_CONFIG } from '../data/companyConfig';
 import { apiUrl } from '../lib/apiClient';
 import { navigateToAppPath } from '../portal/PortalRouter';
+import { AdminInnovationWorkspace } from './AdminInnovationWorkspace';
 
 type AdminTab =
   | 'analytics'
@@ -29,6 +31,7 @@ type AdminTab =
   | 'commerce'
   | 'clients'
   | 'ai'
+  | 'innovation'
   | 'operations';
 
 // Strictly in-memory token (never localStorage or sessionStorage); HttpOnly cookie handles persistence.
@@ -550,6 +553,7 @@ export const AdminConsoleApp: React.FC = () => {
     { id: 'commerce', label: 'Orders & Finance', icon: CreditCard },
     { id: 'clients', label: 'Clients, Projects & Support', icon: Users },
     { id: 'ai', label: 'AI Workforce (25) & KB', icon: Bot },
+    { id: 'innovation', label: 'Innovation & Funding', icon: Landmark },
     { id: 'operations', label: 'Health, RBAC & Audit', icon: Settings },
   ];
 
@@ -1348,6 +1352,12 @@ export const AdminConsoleApp: React.FC = () => {
               )}
             </div>
           </div>
+        )}
+        {activeTab === 'innovation' && (
+          <AdminInnovationWorkspace
+            adminFetch={adminFetch}
+            onBanner={(msg) => setStatusBanner(msg)}
+          />
         )}
       </main>
     </div>

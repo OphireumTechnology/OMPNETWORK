@@ -142,7 +142,7 @@ function setPortalSessionCookie(res: Response, rawToken: string): void {
   const attributes = [
     `${PORTAL_SESSION_COOKIE}=${encodeURIComponent(rawToken)}`,
     'HttpOnly',
-    'Path=/api/portal',
+    'Path=/api',
     'SameSite=None',
     'Secure',
     'Partitioned',
@@ -155,7 +155,7 @@ function clearPortalSessionCookie(res: Response): void {
   const attributes = [
     `${PORTAL_SESSION_COOKIE}=`,
     'HttpOnly',
-    'Path=/api/portal',
+    'Path=/api',
     'SameSite=None',
     'Secure',
     'Partitioned',

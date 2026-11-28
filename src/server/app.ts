@@ -63,6 +63,9 @@ import {
   RuntimeLifecycleState,
   createRuntimeLifecycleState,
 } from './resilience';
+import { InnovationRepository } from './innovation/innovationRepository';
+import { InnovationAgentService } from './innovation/innovationAgents';
+import { createInnovationRouter } from './innovation/innovationRoutes';
 
 export interface AppDependencies {
   db?: DatabaseRepository;
@@ -219,6 +222,8 @@ export function createApp(deps: AppDependencies = {}): {
   conversationStore: AiConversationStore;
   receptionistToolExecutor: ReceptionistToolExecutor;
   workforceService: EnterpriseAiWorkforceService;
+  innovationRepo: InnovationRepository;
+  innovationAgentService: InnovationAgentService;
   aiGovernance: AiProviderGovernanceService;
   attachLiveVoice: (httpServer: HttpServer) => { close: () => Promise<void> };
   runtimeLifecycle: RuntimeLifecycleState;
@@ -457,6 +462,13 @@ export function createApp(deps: AppDependencies = {}): {
 
   const knowledgeService = new CentralKnowledgeService(ai);
   const workforceService = new EnterpriseAiWorkforceService(knowledgeService, ai, { portalRepo, db });
+  const innovationRepo = new InnovationRepository({ postgresPool: sharedPgPool });
+  const innovationAgentService = new InnovationAgentService({
+    repo: innovationRepo,
+    knowledgeService,
+    db,
+    aiClient: ai,
+  });
   const receptionistToolExecutor = new ReceptionistToolExecutor({
     db,
     portalRepo,
@@ -464,6 +476,7 @@ export function createApp(deps: AppDependencies = {}): {
     conversationStore,
     calendarService,
     emailService,
+    innovationRepo,
   });
 
   const resolvePortalCustomerFromBearer = async (
@@ -640,8 +653,12 @@ export function createApp(deps: AppDependencies = {}): {
           'SELECT version FROM public.schema_migrations ORDER BY version ASC'
         );
         const versions = mig.rows.map((r) => r.version);
+        const latest = versions[versions.length - 1] || '007';
         if (versions.includes('007') && versions.length >= 8) {
-          migrationCompatibilityStatus = `compatible_migrations_000_to_${versions[versions.length - 1]}`;
+          migrationCompatibilityStatus =
+            latest === '007'
+              ? 'compatible_migrations_000_to_007'
+              : `compatible_migrations_000_to_007_plus_${latest}`;
         } else {
           migrationCompatibilityStatus = `partial_${versions.length}_migrations_applied`;
         }
@@ -1510,6 +1527,7 @@ CONSULTATION BEHAVIOR:
 - If the user asks to speak to a human or CEO, set suggestedAction to "talk_to_human".
 - If enough scope details are gathered or the user wants a brief/proposal, set suggestedAction to "review_brief".
 - If the user asks to schedule or book a meeting, set suggestedAction to "schedule_meeting".
+- For questions about OPHIREUM AI Innovation Network 1.0 (AI Business Enablement Center, Research Lab, AI Academy, Intelligent AI Workforce, Community Development, Responsible AI, or Funding Opportunities), direct them to /innovation and clearly distinguish operational vs pilot programs, OPHIREUM-issued completion certificates vs external certifications, and prospective funding opportunities vs verified partnerships/awards.
 - Respond in crisp, executive consultative English${isFilipino ? ' or natural respectful Filipino/Taglish as requested' : ''}.`;
 
       try {
@@ -2288,6 +2306,19 @@ Tone & Voice Rules:
 
   app.use('/api/legal', createLegalRouter(portalRepo));
 
+  app.use(
+    '/api/innovation',
+    createInnovationRouter({
+      repo: innovationRepo,
+      agentService: innovationAgentService,
+      authService,
+      portalRepo,
+      db,
+      publicWriteLimiter: inquiryLimiter,
+      aiLimiter,
+    })
+  );
+
   // -----------------------------------------------------------------------
   // 7. SAFE CENTRALIZED ERROR HANDLER (Never leak stack traces to clients)
   // -----------------------------------------------------------------------
@@ -2379,6 +2410,8 @@ Tone & Voice Rules:
     conversationStore,
     receptionistToolExecutor,
     workforceService,
+    innovationRepo,
+    innovationAgentService,
     aiGovernance,
     attachLiveVoice,
     runtimeLifecycle,

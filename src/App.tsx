@@ -10,15 +10,24 @@ import { EnterpriseModal } from './components/EnterpriseModal';
 import { AIConsultantWidget } from './components/consultant/AIConsultantWidget';
 import { Footer } from './components/Footer';
 import { BrandLogo } from './components/BrandLogo';
-import { isAdminRoute, isLegalRoute, isPortalRoute } from './portal/PortalRouter';
+import { isAdminRoute, isInnovationRoute, isLegalRoute, isPortalRoute } from './portal/PortalRouter';
 
 const ClientPortalApp = lazy(() => import('./portal/ClientPortalApp'));
 const AdminConsoleApp = lazy(() => import('./admin/AdminConsoleApp'));
 const LegalPagesApp = lazy(() => import('./legal/LegalPagesApp'));
+const InnovationNetworkApp = lazy(() => import('./innovation/InnovationNetworkApp'));
 
 export default function App() {
-  const [routeMode, setRouteMode] = useState<'public' | 'portal' | 'admin' | 'legal'>(() =>
-    isPortalRoute() ? 'portal' : isAdminRoute() ? 'admin' : isLegalRoute() ? 'legal' : 'public'
+  const [routeMode, setRouteMode] = useState<'public' | 'portal' | 'admin' | 'legal' | 'innovation'>(() =>
+    isPortalRoute()
+      ? 'portal'
+      : isAdminRoute()
+        ? 'admin'
+        : isLegalRoute()
+          ? 'legal'
+          : isInnovationRoute()
+            ? 'innovation'
+            : 'public'
   );
   const [activeSection, setActiveSection] = useState('hero');
   const [isEnterpriseModalOpen, setIsEnterpriseModalOpen] = useState(false);
@@ -32,7 +41,15 @@ export default function App() {
   useEffect(() => {
     const syncAppRoute = () =>
       setRouteMode(
-        isPortalRoute() ? 'portal' : isAdminRoute() ? 'admin' : isLegalRoute() ? 'legal' : 'public'
+        isPortalRoute()
+          ? 'portal'
+          : isAdminRoute()
+            ? 'admin'
+            : isLegalRoute()
+              ? 'legal'
+              : isInnovationRoute()
+                ? 'innovation'
+                : 'public'
       );
     window.addEventListener('popstate', syncAppRoute);
     window.addEventListener('hashchange', syncAppRoute);
@@ -149,6 +166,24 @@ export default function App() {
         }
       >
         <LegalPagesApp />
+      </Suspense>
+    );
+  }
+
+  if (routeMode === 'innovation') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#0B1220] text-slate-200 flex items-center justify-center p-6">
+            <div className="text-center space-y-3 flex flex-col items-center">
+              <BrandLogo variant="emblem" size="lg" ring="gold" eager />
+              <div className="w-6 h-6 rounded-full border-2 border-[#00C2C7] border-t-transparent animate-spin" />
+              <p className="text-xs font-mono text-slate-400">Loading OPHIREUM AI Innovation Network...</p>
+            </div>
+          </div>
+        }
+      >
+        <InnovationNetworkApp />
       </Suspense>
     );
   }

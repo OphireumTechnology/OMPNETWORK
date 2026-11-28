@@ -293,6 +293,33 @@ const DEFAULT_SEED_DOCUMENTS: Array<{
     content:
       'All 25 AI Workforce Agents (A00–A24) operate under strict RBAC enforcement, tenant isolation, and human approval gates. High-impact financial, legal, refund, pricing, and external publishing tasks require explicit human authorization bound by a SHA-256 action hash. All executions and approval decisions are written to the append-only audit log.',
   },
+  {
+    title: 'OPHIREUM AI Innovation Network 1.0 — Programs & Operational Status',
+    category: 'service_catalog',
+    tenantScope: 'public',
+    sourceRef: 'seed:innovation_network_programs',
+    allowedRoles: ALL_PUBLIC_AND_STAFF,
+    content:
+      'OPHIREUM AI INNOVATION NETWORK 1.0 expands OPHIREUM MULTIMEDIA PRODUCTION with six integrated centers accessible via /innovation: (1) AI Business Enablement Center (operational — live AI readiness assessments and adoption planning), (2) AI Research & Innovation Laboratory (pilot — multi-agent systems, Philippine-language AI, knowledge retrieval, responsible AI, and document processing), (3) OPHIREUM AI Academy (operational — structured LMS courses, workshops, and verifiable OPHIREUM-issued completion certificates), (4) Intelligent AI Workforce Innovation Center (operational — 18 specialized Innovation Agents I01–I18 alongside the 25 enterprise operations agents A00–A24), (5) AI Community & Social Development Center (pilot — Pampanga & Central Luzon digital literacy), and (6) Responsible AI & Cybersecurity Center (operational — system registry, risk evaluation, and incident reporting).',
+  },
+  {
+    title: 'Funding Opportunities & Strategic Partnerships Non-Endorsement Policy',
+    category: 'company_policy',
+    tenantScope: 'public',
+    sourceRef: 'seed:innovation_funding_policy',
+    allowedRoles: ALL_PUBLIC_AND_STAFF,
+    content:
+      'OPHIREUM tracks prospective external funding and technology support programs including OpenAI OpenWorks, DOST-PCIEERD, DICT Startup Grant Fund, DTI MSME & AI Programs, Google for Startups Cloud Program, Microsoft for Startups Founders Hub, NVIDIA Inception, and Philippine university research consortia. All tracked programs are explicitly classified as prospective opportunities unless formally verified with signed awards or agreements. Listing an opportunity does NOT imply endorsement, partnership approval, or awarded funding. OPHIREUM also transparently discloses legal-entity limitations (such as DTI Sole Proprietorship Reg. No. 7567003 vs SEC incorporation or HEI lead partner requirements).',
+  },
+  {
+    title: 'OPHIREUM AI Academy Certificates & Responsible AI Governance',
+    category: 'faq',
+    tenantScope: 'public',
+    sourceRef: 'seed:innovation_academy_certificates',
+    allowedRoles: ALL_PUBLIC_AND_STAFF,
+    content:
+      'Learners can enroll in OPHIREUM AI Academy courses through the Client Portal (/portal/innovation), complete lessons and graded assessments, and receive verifiable OPHIREUM-issued completion certificates (format OPM-CERT-YYYY-XXXXXX) verifiable publicly at /innovation/academy. OPHIREUM-issued certificates verify internal course completion and are strictly distinguished from external accredited academic degrees or third-party vendor certifications.',
+  },
 ];
 
 export class CentralKnowledgeService {

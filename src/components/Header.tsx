@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Menu, X, ArrowUpRight, Shield, Phone, MapPin } from 'lucide-react';
 import { COMPANY_CONFIG } from '../data/companyConfig';
 import { BrandLogo } from './BrandLogo';
+import { navigateToAppPath } from '../portal/PortalRouter';
 
 interface HeaderProps {
   onOpenPortal: () => void;
@@ -25,16 +26,21 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  const navItems = [
+  const navItems: Array<{ id: string; label: string; routePath?: string }> = [
     { id: 'about', label: 'About & Leadership' },
     { id: 'services', label: 'Services' },
     { id: 'portfolio', label: 'Portfolio' },
     { id: 'architecture', label: 'Enterprise Suite' },
+    { id: 'innovation', label: 'AI Innovation & Programs', routePath: '/innovation' },
     { id: 'contact', label: 'Contact Us' },
   ];
 
-  const handleNavClick = (id: string) => {
+  const handleNavClick = (id: string, routePath?: string) => {
     setMobileMenuOpen(false);
+    if (routePath) {
+      navigateToAppPath(routePath);
+      return;
+    }
     onNavigate(id);
   };
 
@@ -108,16 +114,20 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
         </button>
 
         {/* Zone 2: Navigation Links (inline on xl 1280px+, drawer below xl for guaranteed zero overflow) */}
-        <nav aria-label="Primary navigation" className="hidden xl:flex items-center gap-4 2xl:gap-7 text-[13px] font-medium text-slate-300 min-w-0">
+        <nav aria-label="Primary navigation" className="hidden xl:flex items-center gap-3.5 2xl:gap-6 text-[12.5px] font-medium text-slate-300 min-w-0">
           {navItems.map((item) => {
             const isActive = activeSection === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleNavClick(item.id)}
-                className={`transition-colors whitespace-nowrap cursor-pointer py-2 relative leading-normal ${
-                  isActive ? 'text-[#00C2C7] font-semibold' : 'hover:text-white text-slate-300'
+                onClick={() => handleNavClick(item.id, item.routePath)}
+                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-2 relative leading-normal ${
+                  isActive
+                    ? 'text-[#00C2C7] font-semibold'
+                    : item.routePath
+                      ? 'text-[#00C2C7] hover:text-white font-semibold'
+                      : 'hover:text-white text-slate-300'
                 }`}
               >
                 {item.label}
@@ -198,8 +208,10 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
             {navItems.map((item) => (
               <button
                 key={item.id}
-                onClick={() => handleNavClick(item.id)}
-                className="text-left py-2.5 px-3 text-[13.5px] font-medium text-slate-200 hover:text-[#00C2C7] hover:bg-slate-900/60 rounded-md transition-colors"
+                onClick={() => handleNavClick(item.id, item.routePath)}
+                className={`text-left py-2.5 px-3 text-[13.5px] font-medium hover:text-[#00C2C7] hover:bg-slate-900/60 rounded-md transition-colors ${
+                  item.routePath ? 'text-[#00C2C7]' : 'text-slate-200'
+                }`}
               >
                 {item.label}
               </button>

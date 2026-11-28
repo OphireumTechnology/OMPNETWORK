@@ -158,6 +158,15 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenPortal }) => {
               </li>
               <li>
                 <button
+                  onClick={() => navigateToAppPath('/innovation')}
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-[#00C2C7]"
+                >
+                  <span>AI Innovation &amp; Programs</span>
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                </button>
+              </li>
+              <li>
+                <button
                   onClick={() => navigateToAppPath('/admin')}
                   className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1"
                 >

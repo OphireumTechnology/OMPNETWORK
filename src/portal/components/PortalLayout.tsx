@@ -29,6 +29,7 @@ import {
   Calendar,
   Bot,
   Lock,
+  FlaskConical,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { usePortalAuth } from '../PortalAuthContext';
@@ -79,6 +80,7 @@ export const PortalLayout: React.FC<{
         { label: 'Digital Downloads', path: '/portal/downloads', icon: Download },
         { label: 'Consultations', path: '/portal/consultations', icon: Calendar },
         { label: 'AI Consultant', path: '/portal/consultant', icon: Bot },
+        { label: 'AI Innovation & Academy', path: '/portal/innovation', icon: FlaskConical },
       ],
     },
     {
