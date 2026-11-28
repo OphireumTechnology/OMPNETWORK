@@ -103,7 +103,7 @@ export default function App() {
       for (const section of sections) {
         const el = document.getElementById(section);
         if (el) {
-          const top = el.offsetTop - 120;
+          const top = el.offsetTop - 164;
           const height = el.offsetHeight;
           if (scrollY >= top && scrollY < top + height) {
             setActiveSection(section);

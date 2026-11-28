@@ -1,8 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Menu, X, ArrowUpRight, Shield, Phone, MapPin } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Menu, Shield, X } from 'lucide-react';
 import { COMPANY_CONFIG } from '../data/companyConfig';
 import { BrandLogo } from './BrandLogo';
 import { navigateToAppPath } from '../portal/PortalRouter';
+import { CorporateInfoBar } from './navigation/CorporateInfoBar';
+import { MobileDrawerAction, MobileNavigationDrawer } from './navigation/MobileNavigationDrawer';
+import { NavigationDropdown } from './navigation/NavigationDropdown';
+import {
+  isPrimaryNavItemActive,
+  MAIN_WEBSITE_NAV,
+  NavigationDestination,
+} from './navigation/navigationConfig';
 
 interface HeaderProps {
   onOpenPortal: () => void;
@@ -11,234 +19,211 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, activeSection }) => {
+  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
 
+  // Close open dropdowns on route changes or viewport collapse below desktop breakpoint
   useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+    const closeAllMenus = () => setOpenDropdownId(null);
+    const handleResize = () => {
+      if (window.innerWidth < 1024) {
+        setOpenDropdownId(null);
+      } else {
         setMobileMenuOpen(false);
-        mobileToggleRef.current?.focus();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mobileMenuOpen]);
+    window.addEventListener('opm:routechange', closeAllMenus);
+    window.addEventListener('popstate', closeAllMenus);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('opm:routechange', closeAllMenus);
+      window.removeEventListener('popstate', closeAllMenus);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
 
-  const navItems: Array<{ id: string; label: string; routePath?: string }> = [
-    { id: 'about', label: 'About & Leadership' },
-    { id: 'services', label: 'Services' },
-    { id: 'portfolio', label: 'Portfolio' },
-    { id: 'architecture', label: 'Enterprise Suite' },
-    { id: 'innovation', label: 'AI Innovation & Programs', routePath: '/innovation' },
-    { id: 'contact', label: 'Contact Us' },
-  ];
-
-  const handleNavClick = (id: string, routePath?: string) => {
+  const handleSelectDestination = (dest: NavigationDestination) => {
+    setOpenDropdownId(null);
     setMobileMenuOpen(false);
-    if (routePath) {
-      navigateToAppPath(routePath);
+    if (dest.targetType === 'route') {
+      navigateToAppPath(dest.target);
       return;
     }
-    onNavigate(id);
+    onNavigate(dest.target);
   };
 
+  const handleDirectSectionClick = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    sectionId: string
+  ) => {
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+      event.preventDefault();
+      setOpenDropdownId(null);
+      setMobileMenuOpen(false);
+      onNavigate(sectionId);
+    }
+  };
+
+  const mobileActions: MobileDrawerAction[] = [
+    {
+      id: 'mobile-enter-network',
+      label: 'Enter Network',
+      variant: 'secondary',
+      icon: 'shield',
+      onClick: onOpenPortal,
+    },
+    {
+      id: 'mobile-start-project',
+      label: 'Start Your Project',
+      variant: 'primary',
+      icon: 'arrow-up-right',
+      onClick: () => onNavigate('contact'),
+    },
+  ];
+
   return (
-    <header className="sticky top-0 z-50 w-full bg-[#0B1220]/95 backdrop-blur-md border-b border-slate-800 transition-colors shadow-lg">
+    <>
+      <header
+        data-testid="main-corporate-header"
+        className="sticky top-0 z-50 w-full bg-[#0B1220]/95 backdrop-blur-md border-b border-slate-800 shadow-lg"
+      >
+        {/* Region 1: Responsive Corporate Information Bar */}
+        <CorporateInfoBar variant="main" />
 
-      {/* Top Executive Micro-Bar (Seamlessly Integrated) */}
-      <div className="hidden xl:block bg-[#080d18] border-b border-slate-800/80 text-[11px] text-slate-400">
-        <div className="max-w-7xl mx-auto px-6 py-1.5 flex items-center justify-between gap-4 min-w-0">
-          <div className="flex items-center gap-4 min-w-0">
-            <span className="flex items-center gap-1.5 text-slate-300 shrink-0">
-              <span className="font-semibold text-white">Founder & CEO:</span> {COMPANY_CONFIG.founderCeo}
-            </span>
-            <span aria-hidden="true" className="text-slate-700">|</span>
-            <a
-              href={COMPANY_CONFIG.address.mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1 hover:text-[#00C2C7] transition-colors truncate max-w-md"
-              title="View office location on Google Maps"
-            >
-              <MapPin className="w-3 h-3 text-[#00C2C7] shrink-0" />
-              <span className="truncate">{COMPANY_CONFIG.address.line1}, {COMPANY_CONFIG.address.zone}</span>
-            </a>
-          </div>
-
-          <div className="flex items-center gap-4 shrink-0">
-            <a
-              href={COMPANY_CONFIG.mobileLink}
-              className="flex items-center gap-1.5 text-[#00C2C7] hover:text-[#00d6dc] font-mono font-medium transition-colors"
-            >
-              <Phone className="w-3 h-3" />
-              <span>{COMPANY_CONFIG.mobile}</span>
-            </a>
-            <span aria-hidden="true" className="text-slate-700">|</span>
-            <span className="font-mono text-slate-400">2010 Pampanga, Philippines</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Navigation Bar — Responsive Zero-Overflow Layout (320px–2560px) */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-5 xl:px-6 min-h-[72px] sm:h-[82px] py-2 sm:py-0 flex items-center justify-between gap-2 sm:gap-3">
-
-        {/* Zone 1: Official Corporate Emblem & Exact Registered Name */}
-        <button
-          type="button"
-          onClick={() => handleNavClick('hero')}
-          className="flex items-center gap-2.5 sm:gap-3 group text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] min-w-0 flex-1 md:flex-initial xl:shrink-0"
-          aria-label={`${COMPANY_CONFIG.name} Homepage`}
-        >
-          {/* Official Logo: 44px on mobile, 48px on tablet/desktop */}
-          <BrandLogo
-            variant="emblem"
-            size="lg"
-            ring="brand"
-            eager
-            decorative
-            className="shrink-0 group-hover:shadow-[#00C2C7]/40 transition-all"
-          />
-
-          <div className="flex flex-col justify-center min-w-0">
-            {/* Main company name: responsive sizing & wrapping so 320px-2560px never overflows */}
-            <span className="text-[12px] min-[390px]:text-[13.5px] sm:text-[15px] xl:text-[14.5px] 2xl:text-[16px] font-bold tracking-normal 2xl:tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words md:whitespace-nowrap">
-              {COMPANY_CONFIG.name}
-            </span>
-            {/* Secondary brand: 10px cyan medium */}
-            <span className="text-[9.5px] sm:text-[10px] font-medium tracking-widest text-[#00C2C7] uppercase mt-0.5 font-mono truncate">
-              {COMPANY_CONFIG.platformName}
-            </span>
-          </div>
-        </button>
-
-        {/* Zone 2: Navigation Links (inline on xl 1280px+, drawer below xl for guaranteed zero overflow) */}
-        <nav aria-label="Primary navigation" className="hidden xl:flex items-center gap-3.5 2xl:gap-6 text-[12.5px] font-medium text-slate-300 min-w-0">
-          {navItems.map((item) => {
-            const isActive = activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id, item.routePath)}
-                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-2 relative leading-normal ${
-                  isActive
-                    ? 'text-[#00C2C7] font-semibold'
-                    : item.routePath
-                      ? 'text-[#00C2C7] hover:text-white font-semibold'
-                      : 'hover:text-white text-slate-300'
-                }`}
+        {/* Regions 2, 3, 4: Responsive CSS Grid (1-row compact <1024px, 2-row 1024px-1535px, 1-row 1536px+) */}
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+            {/* Region 2: Brand Identity */}
+            <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
+              <a
+                href="#hero"
+                data-testid="main-brand-link"
+                onClick={(event) => handleDirectSectionClick(event, 'hero')}
+                className="inline-flex items-center gap-2.5 sm:gap-3 group text-left max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] rounded-lg"
+                aria-label={`${COMPANY_CONFIG.name} Homepage`}
               >
-                {item.label}
-                {isActive && (
-                  <span className="absolute bottom-0 left-0 w-full h-[2px] bg-[#00C2C7] rounded-full shadow-[0_0_8px_#00C2C7]" />
+                <BrandLogo
+                  variant="emblem"
+                  size="md"
+                  ring="brand"
+                  eager
+                  decorative
+                  className="shrink-0 w-9 h-9 sm:w-11 sm:h-11 lg:w-12 lg:h-12 [&>div]:w-full [&>div]:h-full group-hover:shadow-[#00C2C7]/40 transition-shadow"
+                />
+                <div className="flex flex-col justify-center min-w-0">
+                  <span className="text-[12px] min-[390px]:text-[13px] sm:text-[15px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words sm:whitespace-nowrap">
+                    {COMPANY_CONFIG.name}
+                  </span>
+                  <span className="text-[9.5px] sm:text-[10.5px] font-medium tracking-widest text-[#00C2C7] uppercase mt-0.5 font-mono truncate">
+                    {COMPANY_CONFIG.platformName}
+                  </span>
+                </div>
+              </a>
+            </div>
+
+            {/* Region 3: Primary Navigation (Row 2 centered on 1024px-1535px; Row 1 centered on 1536px+) */}
+            <nav
+              aria-label="Primary navigation"
+              data-testid="main-primary-nav"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
+            >
+              {MAIN_WEBSITE_NAV.map((item) => {
+                if (item.kind === 'link' && item.target) {
+                  const isActive = isPrimaryNavItemActive(item, { activeSection });
+                  return (
+                    <a
+                      key={item.id}
+                      href={item.href || `#${item.target}`}
+                      data-testid={`nav-link-${item.id}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={(event) => handleDirectSectionClick(event, item.target!)}
+                      className={`inline-flex items-center min-h-[40px] px-2.5 py-2 text-[13.5px] font-medium rounded-md transition-colors duration-150 whitespace-nowrap relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] ${
+                        isActive ? 'text-[#00C2C7] font-semibold' : 'text-slate-200 hover:text-white'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-0.5 left-2.5 right-2.5 h-[2px] bg-[#00C2C7] rounded-full"
+                        />
+                      )}
+                    </a>
+                  );
+                }
+
+                return (
+                  <NavigationDropdown
+                    key={item.id}
+                    item={item}
+                    isOpen={openDropdownId === item.id}
+                    onOpenChange={(nextOpen) => setOpenDropdownId(nextOpen ? item.id : null)}
+                    onSelectDestination={handleSelectDestination}
+                    activeSection={activeSection}
+                  />
+                );
+              })}
+            </nav>
+
+            {/* Region 4: Action Buttons & Responsive Menu Toggle */}
+            <div
+              data-testid="main-action-group"
+              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
+            >
+              <button
+                type="button"
+                data-testid="action-enter-network"
+                onClick={onOpenPortal}
+                className="hidden lg:inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-[13px] font-semibold text-slate-100 hover:text-white border border-slate-700 hover:border-[#00C2C7]/70 rounded-lg transition-colors bg-[#111827] hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7]"
+              >
+                <Shield className="w-4 h-4 text-[#00C2C7] shrink-0" aria-hidden="true" />
+                <span>Enter Network</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="action-start-project"
+                onClick={() => onNavigate('contact')}
+                className="hidden md:inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-[13px] font-semibold text-[#0B1220] bg-[#00C2C7] hover:bg-[#00d6dc] rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <span>Start Your Project</span>
+                <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </button>
+
+              <button
+                ref={mobileToggleRef}
+                type="button"
+                data-testid="main-mobile-menu-toggle"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] cursor-pointer rounded-lg bg-[#111827] border border-slate-700 hover:border-[#00C2C7]/60 transition-colors shrink-0"
+                aria-label="Toggle navigation menu"
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-primary-nav"
+              >
+                {mobileMenuOpen ? (
+                  <X className="w-5 h-5 text-[#00C2C7]" aria-hidden="true" />
+                ) : (
+                  <Menu className="w-5 h-5" aria-hidden="true" />
                 )}
               </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Primary Action Buttons (visible from md 768px+; inside drawer on smaller screens) */}
-        <div className="hidden md:flex items-center gap-2 xl:gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenPortal}
-            className="flex items-center gap-1.5 px-3 py-2 text-[12px] font-semibold text-slate-200 hover:text-white border border-slate-700/80 hover:border-[#00C2C7]/50 rounded-lg transition-all bg-[#111827]/80 whitespace-nowrap cursor-pointer hover:bg-slate-800"
-          >
-            <Shield className="w-3.5 h-3.5 text-[#00C2C7]" />
-            <span>Enter Network</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleNavClick('contact')}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-[12px] font-semibold text-[#0B1220] bg-[#00C2C7] hover:bg-[#00d6dc] rounded-lg shadow-sm hover:shadow-[#00C2C7]/25 transition-all whitespace-nowrap cursor-pointer"
-          >
-            <span>Start Your Project</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Mobile / Tablet Hamburger & Direct Call Button */}
-        <div className="flex xl:hidden items-center gap-2 shrink-0">
-          <a
-            href={COMPANY_CONFIG.mobileLink}
-            className="p-2 text-[#00C2C7] bg-slate-900 rounded-lg border border-slate-800 sm:hidden"
-            aria-label={`Call ${COMPANY_CONFIG.mobile}`}
-          >
-            <Phone className="w-4 h-4" />
-          </a>
-          <button
-            ref={mobileToggleRef}
-            type="button"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="p-2.5 text-slate-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] cursor-pointer rounded-lg bg-slate-900 border border-slate-800"
-            aria-label="Toggle navigation menu"
-            aria-expanded={mobileMenuOpen}
-            aria-controls="mobile-primary-nav"
-          >
-            {mobileMenuOpen ? <X className="w-5 h-5 text-[#00C2C7]" /> : <Menu className="w-5 h-5" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Mobile / Tablet Drawer Menu */}
-      {mobileMenuOpen && (
-        <nav
-          id="mobile-primary-nav"
-          aria-label="Mobile navigation"
-          className="xl:hidden bg-[#0B1220] border-b border-slate-800 px-5 pt-3 pb-6 space-y-4 shadow-2xl"
-        >
-          {/* Executive info on mobile */}
-          <div className="p-3.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1.5 text-xs">
-            <div className="text-slate-300">
-              <span className="font-semibold text-white">Founder & CEO:</span> {COMPANY_CONFIG.founderCeo}
-            </div>
-            <a href={COMPANY_CONFIG.mobileLink} className="flex items-center gap-1.5 text-[#00C2C7] font-mono font-medium">
-              <Phone className="w-3.5 h-3.5" />
-              <span>{COMPANY_CONFIG.mobile}</span>
-            </a>
-            <div className="text-[11px] text-slate-400 pt-0.5">
-              {COMPANY_CONFIG.address.line1}, {COMPANY_CONFIG.address.zone}
             </div>
           </div>
+        </div>
+      </header>
 
-          <div className="flex flex-col space-y-1">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => handleNavClick(item.id, item.routePath)}
-                className={`text-left py-2.5 px-3 text-[13.5px] font-medium hover:text-[#00C2C7] hover:bg-slate-900/60 rounded-md transition-colors ${
-                  item.routePath ? 'text-[#00C2C7]' : 'text-slate-200'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="pt-3 border-t border-slate-800 flex flex-col gap-2.5">
-            <button
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onOpenPortal();
-              }}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-200 border border-slate-700 rounded-lg hover:border-[#00C2C7]"
-            >
-              <Shield className="w-4 h-4 text-[#00C2C7]" />
-              <span>Enter OPHIREUM NETWORK</span>
-            </button>
-            <button
-              onClick={() => handleNavClick('contact')}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B1220] bg-[#00C2C7] hover:bg-[#00d6dc] rounded-lg"
-            >
-              <span>Start Your Project</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </button>
-          </div>
-        </nav>
-      )}
-    </header>
+      {/* Region 5: Shared Accessible Mobile & Tablet Navigation Drawer */}
+      <MobileNavigationDrawer
+        isOpen={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title={COMPANY_CONFIG.platformName}
+        items={MAIN_WEBSITE_NAV}
+        onSelectDestination={handleSelectDestination}
+        actions={mobileActions}
+        activeSection={activeSection}
+        restoreFocusRef={mobileToggleRef}
+        drawerId="mobile-primary-nav"
+      />
+    </>
   );
 };

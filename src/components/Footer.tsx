@@ -126,52 +126,67 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenPortal }) => {
           </div>
 
           {/* Enterprise Network Links (Cols 10-12) */}
-          <div className="lg:col-span-3 space-y-3">
+          <div className="lg:col-span-3 space-y-3 min-w-0">
             <h4 className="text-xs font-mono uppercase text-white tracking-wider">Enterprise Network</h4>
             <ul className="space-y-2 text-xs">
               <li>
                 <button
+                  type="button"
                   onClick={onOpenPortal}
-                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1"
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-left"
                 >
                   <span>Client Portal (Phase 2)</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={onOpenPortal}
-                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1"
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-left"
                 >
                   <span>AI Development Studio (Phase 3)</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={onOpenPortal}
-                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1"
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-left"
                 >
                   <span>AI Agent Workforce Matrix (Phase 5/7)</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigateToAppPath('/innovation')}
-                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-[#00C2C7]"
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-[#00C2C7] text-left"
                 >
-                  <span>AI Innovation &amp; Programs</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                  <span>AI Innovation Network Overview</span>
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
+                  onClick={() => navigateToAppPath('/innovation/funding')}
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-left"
+                >
+                  <span>Funding &amp; Strategic Partnerships</span>
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => navigateToAppPath('/admin')}
-                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1"
+                  className="hover:text-[#00C2C7] transition-colors cursor-pointer flex items-center gap-1 text-left"
                 >
                   <span>Admin Command Center</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7]" />
+                  <ArrowUpRight className="w-3 h-3 text-[#00C2C7] shrink-0" />
                 </button>
               </li>
             </ul>

@@ -1,9 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ArrowUpRight, Menu, Shield, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, Menu, Shield, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { COMPANY_CONFIG } from '../data/companyConfig';
 import { navigateToAppPath } from '../portal/PortalRouter';
 import { innovationFetch } from './innovationApi';
+import { CorporateInfoBar } from '../components/navigation/CorporateInfoBar';
+import {
+  MobileDrawerAction,
+  MobileNavigationDrawer,
+} from '../components/navigation/MobileNavigationDrawer';
+import { NavigationDropdown } from '../components/navigation/NavigationDropdown';
+import {
+  INNOVATION_WEBSITE_NAV,
+  isPrimaryNavItemActive,
+  NavigationDestination,
+  normalizeInnovationPath,
+} from '../components/navigation/navigationConfig';
 
 export interface InnovationNavLink {
   path: string;
@@ -11,6 +23,7 @@ export interface InnovationNavLink {
   group: 'Overview & Centers' | 'Programs & Funding' | 'Publications & Action';
 }
 
+/** Preserved directory export for backward compatibility with pages & tests */
 export const INNOVATION_NAV_LINKS: InnovationNavLink[] = [
   { path: '/innovation', label: 'Network Overview', group: 'Overview & Centers' },
   { path: '/innovation/business-ai', label: 'Business AI Center', group: 'Overview & Centers' },
@@ -46,8 +59,12 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
   statusMeta,
   children,
 }) => {
+  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [featureDisabled, setFeatureDisabled] = useState(false);
+  const mobileToggleRef = useRef<HTMLButtonElement>(null);
+
+  const normalizedPath = normalizeInnovationPath(currentPath);
 
   useEffect(() => {
     document.title = `${title} | OPHIREUM AI Innovation Network 2.0`;
@@ -65,184 +82,212 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
     };
   }, []);
 
-  const primaryQuickLinks = [
-    { path: '/innovation', label: 'Overview' },
-    { path: '/innovation/business-ai', label: 'Business' },
-    { path: '/innovation/research', label: 'Research' },
-    { path: '/innovation/academy', label: 'Academy' },
-    { path: '/innovation/workforce', label: 'Workforce' },
-    { path: '/innovation/funding', label: 'Funding' },
-    { path: '/innovation/demos', label: 'Demo Center' },
-  ];
+  // Dismiss open dropdowns on route change or viewport collapse below desktop breakpoint
+  useEffect(() => {
+    setOpenDropdownId(null);
+    setDrawerOpen(false);
+  }, [normalizedPath]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.innerWidth < 1024) {
+        setOpenDropdownId(null);
+      } else {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const handleGo = (target: string) => {
+    setOpenDropdownId(null);
     setDrawerOpen(false);
     navigateToAppPath(target);
   };
 
+  const handleSelectDestination = (dest: NavigationDestination) => {
+    handleGo(dest.target);
+  };
+
+  const handleLinkClick = (event: React.MouseEvent<HTMLAnchorElement>, target: string) => {
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+      event.preventDefault();
+      handleGo(target);
+    }
+  };
+
+  const mobileActions: MobileDrawerAction[] = [
+    {
+      id: 'inn-mobile-portal',
+      label: 'Portal Workspace',
+      variant: 'secondary',
+      icon: 'shield',
+      onClick: () => handleGo('/portal/innovation'),
+    },
+    {
+      id: 'inn-mobile-apply',
+      label: 'Apply Now',
+      variant: 'primary',
+      icon: 'arrow-up-right',
+      onClick: () => handleGo('/innovation/apply'),
+    },
+    {
+      id: 'inn-mobile-main-website',
+      label: 'Return to Main Website',
+      variant: 'subtle',
+      icon: 'arrow-left',
+      onClick: () => handleGo('/'),
+    },
+  ];
+
   return (
     <div className="min-h-screen bg-[#0B1220] text-slate-100 flex flex-col selection:bg-[#00C2C7]/20 selection:text-[#00C2C7]">
-      <header className="sticky top-0 z-50 bg-[#0B1220]/95 backdrop-blur-md border-b border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-[74px] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => handleGo('/')}
-              className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] rounded-lg"
-            >
-              <BrandLogo variant="emblem" size="md" ring="brand" eager decorative />
-              <div className="min-w-0">
-                <span className="block text-xs sm:text-sm font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors truncate">
-                  OPHIREUM AI INNOVATION NETWORK
-                </span>
-                <span className="block text-[10px] font-mono text-[#00C2C7] tracking-wider truncate">
-                  {COMPANY_CONFIG.name} · VERSION 2.0
-                </span>
-              </div>
-            </button>
-          </div>
+      <header
+        data-testid="innovation-header"
+        className="sticky top-0 z-50 w-full bg-[#0B1220]/95 backdrop-blur-md border-b border-slate-800 shadow-lg"
+      >
+        {/* Region 1: Utility & Corporate Info Bar with dedicated non-overlapping Main Website return link */}
+        <CorporateInfoBar variant="innovation" onReturnToMainWebsite={() => handleGo('/')} />
 
-          <nav aria-label="Innovation primary navigation" className="hidden xl:flex items-center gap-5 text-[13px] font-medium">
-            {primaryQuickLinks.map((item) => {
-              const active = currentPath === item.path;
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  onClick={() => handleGo(item.path)}
-                  className={`py-2 relative whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    active ? 'text-[#00C2C7] font-semibold' : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                  {active && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#00C2C7]" />}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Regions 2, 3, 4: Zero-Overflow Content-Aware Grid (No horizontal scrolling secondary strip) */}
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+            {/* Region 2: Innovation Brand Identity */}
+            <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
+              <a
+                href="/innovation"
+                data-testid="innovation-brand-link"
+                onClick={(event) => handleLinkClick(event, '/innovation')}
+                className="inline-flex items-center gap-2.5 sm:gap-3 text-left max-w-full min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] rounded-lg"
+              >
+                <BrandLogo
+                  variant="emblem"
+                  size="md"
+                  ring="brand"
+                  eager
+                  decorative
+                  className="shrink-0 w-9 h-9 sm:w-11 sm:h-11 lg:w-11 lg:h-11 [&>div]:w-full [&>div]:h-full"
+                />
+                <div className="min-w-0">
+                  <span className="block text-[12px] min-[390px]:text-[13px] sm:text-[14.5px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words sm:whitespace-nowrap">
+                    OPHIREUM AI INNOVATION NETWORK
+                  </span>
+                  <span className="block text-[9.5px] sm:text-[10.5px] font-mono text-[#00C2C7] tracking-wider truncate mt-0.5">
+                    {COMPANY_CONFIG.name}
+                  </span>
+                </div>
+              </a>
+            </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleGo('/portal/innovation')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white bg-[#111827] border border-slate-700 hover:border-[#00C2C7]/60 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+            {/* Region 3: Consolidated 5-Category Primary Navigation (Row 2 on 1024px-1535px; Row 1 on 1536px+) */}
+            <nav
+              aria-label="Innovation primary navigation"
+              data-testid="innovation-primary-nav"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
             >
-              <Shield className="w-3.5 h-3.5 text-[#00C2C7]" />
-              <span>Portal Workspace</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleGo('/innovation/apply')}
-              className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B1220] bg-[#00C2C7] hover:bg-[#00d6dc] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>Apply Now</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen((v) => !v)}
-              className="xl:hidden p-2 rounded-lg bg-[#111827] border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
-              aria-label="Toggle Innovation Directory"
-              aria-expanded={drawerOpen}
-            >
-              {drawerOpen ? <X className="w-5 h-5 text-[#00C2C7]" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
+              {INNOVATION_WEBSITE_NAV.map((item) => {
+                if (item.kind === 'link' && item.target) {
+                  const isActive = isPrimaryNavItemActive(item, { currentPath: normalizedPath });
+                  return (
+                    <a
+                      key={item.id}
+                      href={item.href || item.target}
+                      data-testid={`nav-link-${item.id}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={(event) => handleLinkClick(event, item.target!)}
+                      className={`inline-flex items-center min-h-[40px] px-2.5 py-2 text-[13.5px] font-medium rounded-md transition-colors duration-150 whitespace-nowrap relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] ${
+                        isActive ? 'text-[#00C2C7] font-semibold' : 'text-slate-200 hover:text-white'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-0.5 left-2.5 right-2.5 h-[2px] bg-[#00C2C7] rounded-full"
+                        />
+                      )}
+                    </a>
+                  );
+                }
 
-        {/* Full 15-Page Directory Strip on Desktop */}
-        <div className="hidden xl:block bg-[#080d18] border-t border-slate-800/80">
-          <div className="max-w-7xl mx-auto px-6 py-2 flex items-center justify-between gap-4 text-[11.5px]">
-            <div className="flex items-center gap-4 overflow-x-auto">
-              {INNOVATION_NAV_LINKS.slice(5).map((item) => {
-                const active = currentPath === item.path;
                 return (
-                  <button
-                    key={item.path}
-                    type="button"
-                    onClick={() => handleGo(item.path)}
-                    className={`whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      active ? 'text-[#00C2C7] font-semibold' : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
+                  <NavigationDropdown
+                    key={item.id}
+                    item={item}
+                    isOpen={openDropdownId === item.id}
+                    onOpenChange={(nextOpen) => setOpenDropdownId(nextOpen ? item.id : null)}
+                    onSelectDestination={handleSelectDestination}
+                    currentPath={normalizedPath}
+                  />
                 );
               })}
-            </div>
-            <button
-              type="button"
-              onClick={() => handleGo('/')}
-              className="inline-flex items-center gap-1 text-slate-400 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            </nav>
+
+            {/* Region 4: Action Buttons & Responsive Menu Toggle */}
+            <div
+              data-testid="innovation-action-group"
+              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
             >
-              <ArrowLeft className="w-3 h-3" />
-              <span>Main Website</span>
-            </button>
+              <a
+                href="/portal/innovation"
+                data-testid="action-portal-workspace"
+                onClick={(event) => handleLinkClick(event, '/portal/innovation')}
+                className="hidden lg:inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-[13px] font-semibold text-slate-100 hover:text-white bg-[#111827] hover:bg-slate-800 border border-slate-700 hover:border-[#00C2C7]/70 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7]"
+              >
+                <Shield className="w-4 h-4 text-[#00C2C7] shrink-0" aria-hidden="true" />
+                <span>Portal Workspace</span>
+              </a>
+
+              <a
+                href="/innovation/apply"
+                data-testid="action-apply-now"
+                onClick={(event) => handleLinkClick(event, '/innovation/apply')}
+                className="hidden md:inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-[13px] font-semibold text-[#0B1220] bg-[#00C2C7] hover:bg-[#00d6dc] rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <span>Apply Now</span>
+                <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
+
+              <button
+                ref={mobileToggleRef}
+                type="button"
+                data-testid="innovation-mobile-menu-toggle"
+                onClick={() => setDrawerOpen((prev) => !prev)}
+                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg bg-[#111827] border border-slate-700 hover:border-[#00C2C7]/60 text-slate-200 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7]"
+                aria-label="Toggle Innovation navigation menu"
+                aria-expanded={drawerOpen}
+                aria-controls="innovation-mobile-nav"
+              >
+                {drawerOpen ? (
+                  <X className="w-5 h-5 text-[#00C2C7]" aria-hidden="true" />
+                ) : (
+                  <Menu className="w-5 h-5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
-
-        {/* Mobile / Tablet Full 15-Page Drawer */}
-        {drawerOpen && (
-          <nav
-            aria-label="All AI Innovation Network pages"
-            className="xl:hidden bg-[#0B1220] border-t border-slate-800 px-5 py-4 max-h-[75vh] overflow-y-auto space-y-4"
-          >
-            {(['Overview & Centers', 'Programs & Funding', 'Publications & Action'] as const).map((group) => (
-              <div key={group} className="space-y-1">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 px-2 pb-1">{group}</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                  {INNOVATION_NAV_LINKS.filter((l) => l.group === group).map((item) => {
-                    const active = currentPath === item.path;
-                    return (
-                      <button
-                        key={item.path}
-                        type="button"
-                        onClick={() => handleGo(item.path)}
-                        className={`text-left px-3 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-[#111827] text-[#00C2C7] font-semibold border border-[#00C2C7]/40'
-                            : 'text-slate-300 hover:bg-[#111827] hover:text-white'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-            <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => handleGo('/portal/innovation')}
-                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#111827] border border-slate-700 rounded-lg cursor-pointer"
-              >
-                Open Client Portal Workspace
-              </button>
-              <button
-                type="button"
-                onClick={() => handleGo('/admin')}
-                className="px-3.5 py-2 text-xs font-semibold text-slate-300 bg-[#111827] border border-slate-800 rounded-lg cursor-pointer"
-              >
-                Admin Console
-              </button>
-              <button
-                type="button"
-                onClick={() => handleGo('/')}
-                className="px-3.5 py-2 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
-              >
-                Return to Main Website
-              </button>
-            </div>
-          </nav>
-        )}
       </header>
+
+      {/* Region 5: Shared Accessible Mobile & Tablet Navigation Drawer */}
+      <MobileNavigationDrawer
+        isOpen={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="AI Innovation Network"
+        items={INNOVATION_WEBSITE_NAV}
+        onSelectDestination={handleSelectDestination}
+        actions={mobileActions}
+        currentPath={normalizedPath}
+        restoreFocusRef={mobileToggleRef}
+        drawerId="innovation-mobile-nav"
+      />
 
       {/* Editorial Page Header */}
       <section className="border-b border-slate-800/80 bg-[#0d1526]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12">
           <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#00C2C7]">{eyebrow}</p>
-          <h1 className="mt-2.5 text-3xl sm:text-4xl font-bold tracking-tight text-white max-w-4xl leading-tight">
+          <h1 className="mt-2.5 text-3xl sm:text-4xl font-bold tracking-tight text-white max-w-4xl leading-tight text-balance">
             {title}
           </h1>
           <p className="mt-3 text-sm sm:text-base text-slate-300 max-w-3xl leading-relaxed">{subtitle}</p>
@@ -276,7 +321,7 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
 
       <footer className="bg-[#080d18] border-t border-slate-800 mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-slate-400">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <p className="font-semibold text-white">
               OPHIREUM AI INNOVATION NETWORK 2.0 · {COMPANY_CONFIG.name}
             </p>
@@ -287,19 +332,23 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
               Funding listings represent prospective opportunities unless formally verified. OPHIREUM AI Academy credentials are OPHIREUM-issued completion certificates distinct from external accredited certifications.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-4 shrink-0">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 shrink-0">
             <button type="button" onClick={() => handleGo('/')} className="hover:text-[#00C2C7] cursor-pointer">
               Main Website
             </button>
-            <span className="text-slate-700">·</span>
+            <span className="text-slate-700" aria-hidden="true">·</span>
+            <button type="button" onClick={() => handleGo('/innovation/funding')} className="hover:text-[#00C2C7] cursor-pointer">
+              Funding Opportunities
+            </button>
+            <span className="text-slate-700" aria-hidden="true">·</span>
             <button type="button" onClick={() => handleGo('/portal/innovation')} className="hover:text-[#00C2C7] cursor-pointer">
               Client Portal
             </button>
-            <span className="text-slate-700">·</span>
+            <span className="text-slate-700" aria-hidden="true">·</span>
             <button type="button" onClick={() => handleGo('/admin')} className="hover:text-[#00C2C7] cursor-pointer">
               Admin Command Center
             </button>
-            <span className="text-slate-700">·</span>
+            <span className="text-slate-700" aria-hidden="true">·</span>
             <button type="button" onClick={() => handleGo('/legal/ai-disclosure')} className="hover:text-[#00C2C7] cursor-pointer">
               AI Disclosure
             </button>
