@@ -44,6 +44,7 @@ export default defineConfig({
         timeout: 60_000,
         env: {
           ...process.env,
+          NODE_ENV: 'test',
           PORT: '3000',
           DATABASE_PROVIDER: 'auto',
           DATABASE_URL: '',

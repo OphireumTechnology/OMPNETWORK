@@ -29,6 +29,7 @@ import {
   PAYMENT_REFERENCE_REGEX,
 } from '../src/server/portal/paymentReference';
 import { CentralKnowledgeService } from '../src/server/ai/knowledgeService';
+import { LocalPortalRepository } from '../src/server/portal/localPortalRepository';
 
 class MockEnterpriseDatabase implements DatabaseRepository {
   public readonly isConfigured = true;
@@ -233,7 +234,7 @@ class MockEnterpriseDatabase implements DatabaseRepository {
 }
 
 async function startTestServer(db?: DatabaseRepository) {
-  const { app } = createApp(db ? { db } : {});
+  const { app } = createApp({ db, portalRepo: new LocalPortalRepository({ persistDir: null }) });
   const server = app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const { port } = server.address() as AddressInfo;
