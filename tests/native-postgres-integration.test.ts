@@ -42,7 +42,7 @@ it('verifies PostgreSQL TLS for public hosts and only permits a private-host pla
   assert.throws(() => resolvePostgresSslOption(remote, 'false', ''), /TLS can only be disabled/);
   assert.equal(resolvePostgresSslOption('postgresql://postgres.railway.internal/omp', '', ''), false);
   const config = postgresConnectionConfig(remote + '?sslmode=require&application_name=test', '');
-  assert.equal(config.ssl && config.ssl.rejectUnauthorized, true);
+  assert.ok(typeof config.ssl === 'object' && config.ssl.rejectUnauthorized);
   assert.equal(new URL(config.connectionString).searchParams.has('sslmode'), false);
   assert.equal(new URL(config.connectionString).searchParams.get('application_name'), 'test');
 });
