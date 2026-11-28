@@ -150,6 +150,6 @@ const isDirectExecution =
 if (isDirectExecution) {
   startServer().catch((err) => {
     logStructured('error', 'server_boot_failed', { error: err?.message || String(err) });
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

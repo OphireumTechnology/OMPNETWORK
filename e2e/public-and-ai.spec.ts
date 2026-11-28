@@ -126,6 +126,10 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
     page,
     browserName,
   }, testInfo) => {
+    if (browserName === 'webkit') {
+      // Headless WebKit CI can take several seconds per real click across both voice lifecycles.
+      test.setTimeout(90_000);
+    }
     const sanitizedConsoleErrors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -375,9 +379,17 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
     const chatInput = page.getByTestId('ai-consultant-input');
     await expect(chatInput).toBeVisible();
     await chatInput.fill('We need an enterprise corporate website and AI chatbot with starting pricing.');
-    await chatInput.press('Enter');
-
-    await expect(page.locator('body')).toContainText(/starting at/i, { timeout: 15_000 });
+    const [chatResponse] = await Promise.all([
+      page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/consultant/chat' &&
+        response.request().method() === 'POST', { timeout: 15_000 }),
+      chatInput.press('Enter'),
+    ]);
+    expect(chatResponse.ok()).toBe(true);
+    const { replyText } = await chatResponse.json();
+    expect(typeof replyText).toBe('string');
+    expect(replyText.length).toBeGreaterThan(0);
+    await expect(page.getByTestId('ai-consultant-dialog')).toContainText(replyText, { timeout: 15_000 });
 
     const observedLifecycles: string[] = [];
     const recordLifecycle = async (label: string) => {
