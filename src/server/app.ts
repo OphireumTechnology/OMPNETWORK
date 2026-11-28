@@ -54,7 +54,7 @@ import {
   createAiConversationStore,
 } from './ai/conversationService';
 import { PostgresAiConversationStore } from './ai/postgresConversationStore';
-import { AiProviderGovernanceService } from './ai/providerGovernance';
+import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from './ai/providerGovernance';
 import { ReceptionistToolExecutor } from './ai/receptionistTools';
 import { attachLiveVoiceGateway, GEMINI_LIVE_MODEL } from './ai/liveVoiceGateway';
 import {
@@ -258,7 +258,7 @@ export function createApp(deps: AppDependencies = {}): {
       : isRealGemini
       ? new GoogleGenAI({
           apiKey: geminiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          httpOptions: { apiVersion: 'v1beta', headers: { 'User-Agent': 'aistudio-build' } },
         })
       : null;
 
@@ -1725,7 +1725,7 @@ CONSULTATION BEHAVIOR:
         liveWebsocketPath: '/api/voice/live',
         preferredLiveModel: GEMINI_LIVE_MODEL,
         preferredModel: 'gemini-4-hydrogen',
-        preferredTtsModel: 'gemini-3.8-flash-lite-tts',
+        preferredTtsModel: SUPPORTED_GEMINI_MODELS.tts,
         language,
         inputSampleRate: 16000,
         sampleRate: 24000,
@@ -2153,27 +2153,24 @@ Tone & Voice Rules:
       return;
     }
     try {
-      const response: any = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [{ role: 'user', parts: [{ text }] }],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        } as any,
+      const response = await ai.interactions.create({
+        model: SUPPORTED_GEMINI_MODELS.tts,
+        input: [{ type: 'user_input', content: [{ type: 'text', text }] }],
+        response_format: { type: 'audio' },
+        generation_config: { speech_config: [{ voice: 'Kore' }] },
+        store: false,
       });
-      const inlineAudio = response?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (!inlineAudio?.data) {
+      const audio = response.output_audio;
+      if (!audio?.data) {
         res.status(502).json({ error: 'Speech synthesis provider returned empty audio payload.' });
         return;
       }
-      const rawMime = String(inlineAudio.mimeType || 'audio/pcm').toLowerCase();
+      const rawMime = (audio.mime_type || 'audio/pcm').toLowerCase();
       let finalMime = rawMime;
-      let finalBase64 = String(inlineAudio.data);
+      let finalBase64 = audio.data;
       if (rawMime.includes('pcm') || rawMime.includes('l16')) {
         const pcmBytes = Buffer.from(finalBase64, 'base64');
-        const wavBytes = wrapPcm16AsWav(pcmBytes, 24000, 1, 16);
+        const wavBytes = wrapPcm16AsWav(pcmBytes, audio.sample_rate ?? 24000, audio.channels ?? 1, 16);
         finalBase64 = wavBytes.toString('base64');
         finalMime = 'audio/wav';
       }

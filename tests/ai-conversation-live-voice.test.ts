@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
+import type { GoogleGenAI } from '@google/genai';
 import WebSocket from 'ws';
 import { createApp } from '../src/server/app';
 import { LocalPortalRepository } from '../src/server/portal/localPortalRepository';
@@ -18,6 +19,7 @@ import {
 } from '../src/server/ai/knowledgeService';
 import { InMemoryTestDatabase } from './_testDb';
 import { AIVoiceService, type VoiceLifecycleState } from '../src/services/aiVoiceService';
+import { SUPPORTED_GEMINI_MODELS } from '../src/server/ai/providerGovernance';
 
 function listenOnEphemeralPort(
   app: ReturnType<typeof createApp>['app'],
@@ -32,6 +34,55 @@ function listenOnEphemeralPort(
     });
   });
 }
+
+it('synthesizes speech through Gemini Interactions and returns playable WAV audio', async () => {
+  let request: unknown;
+  const geminiClient = {
+    interactions: {
+      async create(input: unknown) {
+        request = input;
+        return {
+          output_audio: {
+            data: Buffer.alloc(4).toString('base64'),
+            mime_type: 'audio/l16',
+            sample_rate: 16_000,
+            channels: 1,
+          },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+  const app = createApp({
+    geminiClient,
+    portalRepo: new LocalPortalRepository({ persistDir: null }),
+    conversationStore: new InMemoryAiConversationStore(),
+  });
+  const { server, port, closeVoice } = await listenOnEphemeralPort(app.app, app.attachLiveVoice);
+  try {
+    const result = await fetch(`http://127.0.0.1:${port}/api/voice/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello from Ophireum.' }),
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(request, {
+      model: SUPPORTED_GEMINI_MODELS.tts,
+      input: [{ type: 'user_input', content: [{ type: 'text', text: 'Hello from Ophireum.' }] }],
+      response_format: { type: 'audio' },
+      generation_config: { speech_config: [{ voice: 'Kore' }] },
+      store: false,
+    });
+    const payload = await result.json();
+    assert.equal(payload.mimeType, 'audio/wav');
+    const wav = Buffer.from(payload.audioBase64, 'base64');
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.readUInt32LE(24), 16_000);
+  } finally {
+    await closeVoice();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await app.close();
+  }
+});
 
 describe('Phases 21–24: Persistent AI Conversations, Realtime Live Voice WebSocket, Receptionist Tools & Production RAG', () => {
   let sharedBacking: SharedConversationMemoryBacking;
