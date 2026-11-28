@@ -13,7 +13,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
+import { postgresConnectionConfig } from '../src/server/db/postgresConnection.mjs';
 
 const MIGRATIONS_DIR = path.resolve(process.cwd(), 'supabase', 'migrations');
 const ADVISORY_LOCK_KEY = 7567003; // OPHIREUM DTI Registration Number
@@ -118,10 +120,11 @@ export function listMigrationFiles(dir = MIGRATIONS_DIR) {
     .sort()
     .map((filename) => {
       const fullPath = path.join(dir, filename);
-      const sql = fs.readFileSync(fullPath, 'utf8');
+      const sql = fs.readFileSync(fullPath, 'utf8').replace(/\r\n/g, '\n');
       const sha256 = crypto.createHash('sha256').update(sql, 'utf8').digest('hex');
+      const windowsSha256 = crypto.createHash('sha256').update(sql.replace(/\n/g, '\r\n'), 'utf8').digest('hex');
       const version = filename.slice(0, 3);
-      return { version, filename, fullPath, sql, sha256 };
+      return { version, filename, fullPath, sql, sha256, windowsSha256 };
     });
 }
 
@@ -137,42 +140,49 @@ export async function applyMigrationsWithQueryable(queryable, options = {}) {
   const dryRun = Boolean(options.dryRun);
   const migrations = listMigrationFiles(options.migrationsDir || MIGRATIONS_DIR);
 
-  await queryable.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_KEY]);
+  if (!dryRun) {
+    await queryable.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_KEY]);
+  }
   const applied = [];
   const skipped = [];
 
   try {
-    // Ensure standalone PostgreSQL compatibility schemas exist if not running on Supabase
-    const { rows: authCheck } = await queryable.query(
-      "SELECT to_regclass('auth.users') AS auth_users, to_regclass('storage.buckets') AS storage_buckets"
-    );
+    if (!dryRun) {
+      // Ensure standalone PostgreSQL compatibility schemas exist if not running on Supabase
+      const { rows: authCheck } = await queryable.query(
+        "SELECT to_regclass('auth.users') AS auth_users, to_regclass('storage.buckets') AS storage_buckets"
+      );
     if (!authCheck[0]?.auth_users || !authCheck[0]?.storage_buckets) {
       await execMultiStatement(queryable, STANDALONE_COMPAT_SHIM);
     }
 
-    await execMultiStatement(
-      queryable,
-      `
-      CREATE TABLE IF NOT EXISTS public.schema_migrations (
-        version TEXT PRIMARY KEY,
-        filename TEXT NOT NULL UNIQUE,
-        sha256_checksum TEXT NOT NULL,
-        applied_by TEXT NOT NULL DEFAULT current_user,
-        execution_ms INTEGER NOT NULL DEFAULT 0,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      await execMultiStatement(
+        queryable,
+        `
+        CREATE TABLE IF NOT EXISTS public.schema_migrations (
+          version TEXT PRIMARY KEY,
+          filename TEXT NOT NULL UNIQUE,
+          sha256_checksum TEXT NOT NULL,
+          applied_by TEXT NOT NULL DEFAULT current_user,
+          execution_ms INTEGER NOT NULL DEFAULT 0,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        `
       );
-    `
-    );
+    }
 
-    const { rows: existingRows } = await queryable.query(
-      'SELECT version, filename, sha256_checksum FROM public.schema_migrations ORDER BY version ASC'
+    const { rows: ledger } = await queryable.query(
+      "SELECT to_regclass('public.schema_migrations') AS migration_ledger"
     );
+    const { rows: existingRows } = ledger[0]?.migration_ledger ? await queryable.query(
+      'SELECT version, filename, sha256_checksum FROM public.schema_migrations ORDER BY version ASC'
+    ) : { rows: [] };
     const existingByVersion = new Map(existingRows.map((r) => [String(r.version), r]));
 
     for (const mig of migrations) {
       const prev = existingByVersion.get(mig.version);
       if (prev) {
-        if (prev.sha256_checksum !== mig.sha256) {
+        if (prev.filename !== mig.filename || ![mig.sha256, mig.windowsSha256].includes(prev.sha256_checksum)) {
           throw new Error(
             `MIGRATION_CHECKSUM_MISMATCH: ${mig.filename} expected ${prev.sha256_checksum}, found ${mig.sha256}`
           );
@@ -207,7 +217,9 @@ export async function applyMigrationsWithQueryable(queryable, options = {}) {
 
     return { applied, skipped, totalMigrations: migrations.length };
   } finally {
-    await queryable.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_KEY]).catch(() => undefined);
+    if (!dryRun) {
+      await queryable.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_KEY]).catch(() => undefined);
+    }
   }
 }
 
@@ -219,12 +231,11 @@ async function main() {
     process.exit(1);
   }
 
-  const ssl =
-    process.env.DATABASE_SSL === 'false' || /railway\.internal|localhost|127\.0\.0\.1/i.test(connectionString)
-      ? false
-      : { rejectUnauthorized: false };
-
-  const client = new Client({ connectionString, ssl });
+  const client = new Client({
+    ...postgresConnectionConfig(connectionString),
+    connectionTimeoutMillis: 5_000,
+    application_name: 'ophireum-network-migrations',
+  });
   await client.connect();
   try {
     const result = await applyMigrationsWithQueryable(client, { dryRun });
@@ -235,7 +246,7 @@ async function main() {
 }
 
 const isMain =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));

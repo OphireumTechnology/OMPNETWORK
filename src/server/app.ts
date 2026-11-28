@@ -603,12 +603,25 @@ export function createApp(deps: AppDependencies = {}): {
   // Readiness probe: returns HTTP 503 whenever draining or mandatory database dependency is unavailable
   app.get('/api/ready', async (req: Request & { correlationId?: string }, res: Response) => {
     const dbPing = await db.ping();
-    const ready = !runtimeLifecycle.isDraining && dbPing.ok;
+    let schemaReady = true;
+    if (dbPing.ok && hasNativePg) {
+      try {
+        const result = await sharedPgPool!.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM public.schema_migrations WHERE version IN ('000', '001', '002', '003', '004', '005', '006', '007')"
+        );
+        schemaReady = result.rows[0]?.count === 8;
+      } catch {
+        schemaReady = false;
+      }
+    }
+    const ready = !runtimeLifecycle.isDraining && dbPing.ok && schemaReady;
     const status = runtimeLifecycle.isDraining
       ? 'temporarily_unavailable'
       : ready
         ? 'ready'
-        : dbPing.configured
+        : !schemaReady
+          ? 'migration_required'
+          : dbPing.configured
           ? 'provider_failure'
           : 'not_ready';
     res.status(ready ? 200 : 503).json({
@@ -624,6 +637,7 @@ export function createApp(deps: AppDependencies = {}): {
         database: {
           configured: dbPing.configured,
           connected: dbPing.ok,
+          schemaReady: hasNativePg && dbPing.ok ? schemaReady : null,
           latencyMs: dbPing.latencyMs ?? null,
           status: dbPing.ok ? 'healthy' : dbPing.configured ? 'provider_failure' : 'unconfigured',
         },

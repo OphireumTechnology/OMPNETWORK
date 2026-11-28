@@ -11,6 +11,9 @@
 
 import { Pool, PoolClient, QueryResultRow } from 'pg';
 import { logStructured } from '../logger';
+import { postgresConnectionConfig } from './postgresConnection.mjs';
+
+export { resolvePostgresSslOption } from './postgresConnection.mjs';
 
 export interface PgQueryResult<T extends QueryResultRow = Record<string, any>> {
   rows: T[];
@@ -59,30 +62,6 @@ function isTransientPgError(err: unknown): boolean {
   return /ECONNRESET|ETIMEDOUT|ECONNREFUSED|Connection terminated unexpectedly/i.test(msg);
 }
 
-export function resolvePostgresSslOption(
-  connectionString: string,
-  envSsl?: string
-): boolean | { rejectUnauthorized: boolean } | undefined {
-  const normalized = (envSsl || '').trim().toLowerCase();
-  if (normalized === 'false' || normalized === 'disable' || normalized === '0') {
-    return false;
-  }
-  if (normalized === 'require' || normalized === 'true' || normalized === '1') {
-    return { rejectUnauthorized: false };
-  }
-  if (normalized === 'verify-full') {
-    return { rejectUnauthorized: true };
-  }
-  // Railway internal private networking (*.railway.internal) and localhost do not require TLS by default
-  if (
-    /railway\.internal|localhost|127\.0\.0\.1/i.test(connectionString) ||
-    /sslmode=disable/i.test(connectionString)
-  ) {
-    return false;
-  }
-  return { rejectUnauthorized: false };
-}
-
 export class PostgresPoolManager implements PgQueryable {
   public readonly isConfigured: boolean;
   private readonly pool: Pool | null;
@@ -112,13 +91,13 @@ export class PostgresPoolManager implements PgQueryable {
 
     this.isConfigured = true;
     this.pool = new Pool({
-      connectionString,
+      ...postgresConnectionConfig(connectionString),
       max: config.max ?? Number(process.env.PG_POOL_MAX || 20),
       idleTimeoutMillis: config.idleTimeoutMillis ?? Number(process.env.PG_IDLE_TIMEOUT_MS || 30_000),
       connectionTimeoutMillis:
         config.connectionTimeoutMillis ?? Number(process.env.PG_CONNECTION_TIMEOUT_MS || 5_000),
       statement_timeout: this.statementTimeoutMs,
-      ssl: config.ssl ?? resolvePostgresSslOption(connectionString, process.env.DATABASE_SSL),
+      ...(config.ssl === undefined ? {} : { ssl: config.ssl }),
       application_name: 'ophireum-network-api',
     });
 

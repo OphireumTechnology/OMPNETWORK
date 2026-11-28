@@ -2,7 +2,7 @@ name: CI Security, Migration, Lint, Production Smoke & Playwright E2E
 
 on:
   push:
-    branches: [main, 'repair/**', 'release/**', 'fix/**']
+    branches: [main, 'repair/**', 'release/**', 'fix/**', 'recovery/**']
   pull_request:
     branches: [main, 'repair/**', 'release/**', 'fix/**']
 
@@ -91,7 +91,7 @@ jobs:
     needs: verify
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: ophireum_ci
           POSTGRES_PASSWORD: ophireum_ci_password
@@ -116,7 +116,7 @@ jobs:
       - name: Install dependencies cleanly from package-lock.json
         run: npm ci --include=optional --no-audit --no-fund
 
-      - name: Execute standalone Migrations 000-007 against live PostgreSQL 16 TCP service
+      - name: Execute standalone Migrations 000-007 against live PostgreSQL 18 TCP service
         env:
           DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
           DATABASE_SSL: 'false'
@@ -125,7 +125,7 @@ jobs:
           npm run db:migrate
           npm run db:migrate
 
-      - name: Execute Native PostgreSQL Repository, Multi-Replica AI & Portal E2E Suite against live PG16
+      - name: Execute Native PostgreSQL Repository, Multi-Replica AI & Portal E2E Suite against live PG18
         env:
           TEST_DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
           DATABASE_SSL: 'false'

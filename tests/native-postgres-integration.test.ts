@@ -13,9 +13,10 @@ import http from 'node:http';
 import { PGlite } from '@electric-sql/pglite';
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import { createApp } from '../src/server/app';
 import { PostgresPoolManager, PgQueryable } from '../src/server/db/postgresPool';
+import { postgresConnectionConfig, resolvePostgresSslOption } from '../src/server/db/postgresConnection.mjs';
 import { PostgresDatabaseRepository } from '../src/server/db/postgresRepository';
 import { PostgresAiConversationStore } from '../src/server/ai/postgresConversationStore';
 import {
@@ -31,6 +32,40 @@ interface StartedServer {
   close: () => Promise<void>;
 }
 
+it('verifies PostgreSQL TLS for public hosts and only permits a private-host plaintext connection', () => {
+  const remote = 'postgresql://localhost:railway.internal@database.example.com/omp';
+  assert.deepEqual(resolvePostgresSslOption(remote, '', ''), { rejectUnauthorized: true });
+  assert.deepEqual(resolvePostgresSslOption(remote, 'require', 'root-ca'), {
+    rejectUnauthorized: true,
+    ca: 'root-ca',
+  });
+  assert.throws(() => resolvePostgresSslOption(remote, 'false', ''), /TLS can only be disabled/);
+  assert.equal(resolvePostgresSslOption('postgresql://postgres.railway.internal/omp', '', ''), false);
+  const config = postgresConnectionConfig(remote + '?sslmode=require&application_name=test', '');
+  assert.equal(config.ssl && config.ssl.rejectUnauthorized, true);
+  assert.equal(new URL(config.connectionString).searchParams.has('sslmode'), false);
+  assert.equal(new URL(config.connectionString).searchParams.get('application_name'), 'test');
+});
+
+it('plans migrations on an empty database without creating schemas, tables, or roles', async () => {
+  const db = new PGlite();
+  try {
+    const inspect = () => db.query(`
+      SELECT to_regnamespace('auth') AS auth,
+             to_regnamespace('storage') AS storage,
+             to_regclass('public.schema_migrations') AS ledger,
+             (SELECT count(*) FROM pg_roles) AS role_count
+    `);
+    const before = await inspect();
+    const plan = await applyMigrationsWithQueryable(db, { dryRun: true });
+    assert.ok(plan.totalMigrations >= 8);
+    assert.equal(plan.applied.length, plan.totalMigrations);
+    assert.deepEqual(await inspect(), before);
+  } finally {
+    await db.close();
+  }
+});
+
 async function startServer(app: ReturnType<typeof createApp>['app']): Promise<StartedServer> {
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -45,6 +80,7 @@ async function startServer(app: ReturnType<typeof createApp>['app']): Promise<St
 describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)', () => {
   let pglite: PGlite | null = null;
   let tcpPool: Pool | null = null;
+  let migrationClient: PoolClient | null = null;
   let poolManager: PostgresPoolManager;
   let rawQueryable: PgQueryable & { exec?: (sql: string) => Promise<unknown> };
   let engineLabel = 'pglite-pg16';
@@ -54,8 +90,9 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
     if (testDbUrl) {
       engineLabel = 'tcp-pg16';
       tcpPool = new Pool({ connectionString: testDbUrl, ssl: false });
+      migrationClient = await tcpPool.connect();
       rawQueryable = {
-        query: (sql, params) => tcpPool!.query(sql, params),
+        query: (sql, params) => migrationClient!.query(sql, params),
       };
       poolManager = new PostgresPoolManager({ connectionString: testDbUrl, ssl: false });
     } else {
@@ -70,6 +107,7 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
 
   after(async () => {
     await poolManager.close();
+    migrationClient?.release();
     if (tcpPool) await tcpPool.end();
     if (pglite) await pglite.close();
   });
