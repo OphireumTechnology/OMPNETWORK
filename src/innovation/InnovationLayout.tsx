@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Menu, Shield, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowLeft, ArrowUpRight, Menu, Shield, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { COMPANY_CONFIG } from '../data/companyConfig';
 import { navigateToAppPath } from '../portal/PortalRouter';
+import { innovationFetch } from './innovationApi';
 
 export interface InnovationNavLink {
   path: string;
@@ -12,8 +13,8 @@ export interface InnovationNavLink {
 
 export const INNOVATION_NAV_LINKS: InnovationNavLink[] = [
   { path: '/innovation', label: 'Network Overview', group: 'Overview & Centers' },
-  { path: '/innovation/business-enablement', label: 'Business Enablement', group: 'Overview & Centers' },
-  { path: '/innovation/research-lab', label: 'Research Lab', group: 'Overview & Centers' },
+  { path: '/innovation/business-ai', label: 'Business AI Center', group: 'Overview & Centers' },
+  { path: '/innovation/research', label: 'Research Lab', group: 'Overview & Centers' },
   { path: '/innovation/academy', label: 'AI Academy', group: 'Overview & Centers' },
   { path: '/innovation/workforce', label: 'AI Workforce Center', group: 'Overview & Centers' },
   { path: '/innovation/community', label: 'Community Development', group: 'Overview & Centers' },
@@ -22,9 +23,9 @@ export const INNOVATION_NAV_LINKS: InnovationNavLink[] = [
   { path: '/innovation/partnerships', label: 'Strategic Partnerships', group: 'Programs & Funding' },
   { path: '/innovation/publications', label: 'Research Publications', group: 'Publications & Action' },
   { path: '/innovation/case-studies', label: 'Case Studies', group: 'Publications & Action' },
-  { path: '/innovation/impact-reports', label: 'Impact Reports', group: 'Publications & Action' },
-  { path: '/innovation/workshops', label: 'Workshops & Events', group: 'Publications & Action' },
-  { path: '/innovation/demo-center', label: 'AI Demo Center', group: 'Publications & Action' },
+  { path: '/innovation/impact', label: 'Impact Reports', group: 'Publications & Action' },
+  { path: '/innovation/events', label: 'Workshops & Events', group: 'Publications & Action' },
+  { path: '/innovation/demos', label: 'AI Demo Center', group: 'Publications & Action' },
   { path: '/innovation/apply', label: 'Program Applications', group: 'Publications & Action' },
 ];
 
@@ -46,15 +47,32 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
   children,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [featureDisabled, setFeatureDisabled] = useState(false);
+
+  useEffect(() => {
+    document.title = `${title} | OPHIREUM AI Innovation Network 2.0`;
+  }, [title]);
+
+  useEffect(() => {
+    let active = true;
+    innovationFetch<{ enabled?: boolean }>('/status').then((res) => {
+      if (active && res.ok && res.data && res.data.enabled === false) {
+        setFeatureDisabled(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const primaryQuickLinks = [
     { path: '/innovation', label: 'Overview' },
-    { path: '/innovation/business-enablement', label: 'Business' },
-    { path: '/innovation/research-lab', label: 'Research' },
+    { path: '/innovation/business-ai', label: 'Business' },
+    { path: '/innovation/research', label: 'Research' },
     { path: '/innovation/academy', label: 'Academy' },
     { path: '/innovation/workforce', label: 'Workforce' },
     { path: '/innovation/funding', label: 'Funding' },
-    { path: '/innovation/demo-center', label: 'Demo Center' },
+    { path: '/innovation/demos', label: 'Demo Center' },
   ];
 
   const handleGo = (target: string) => {
@@ -78,7 +96,7 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
                   OPHIREUM AI INNOVATION NETWORK
                 </span>
                 <span className="block text-[10px] font-mono text-[#00C2C7] tracking-wider truncate">
-                  {COMPANY_CONFIG.name} · VERSION 1.0
+                  {COMPANY_CONFIG.name} · VERSION 2.0
                 </span>
               </div>
             </button>
@@ -228,19 +246,39 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
             {title}
           </h1>
           <p className="mt-3 text-sm sm:text-base text-slate-300 max-w-3xl leading-relaxed">{subtitle}</p>
-          {statusMeta && (
-            <p className="mt-4 text-xs font-mono text-slate-400">{statusMeta}</p>
-          )}
+          {statusMeta && <p className="mt-4 text-xs font-mono text-slate-400">{statusMeta}</p>}
         </div>
       </section>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-10">{children}</main>
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-10">
+        {featureDisabled ? (
+          <div className="max-w-2xl mx-auto bg-[#111827] border border-[#D4AF37]/40 rounded-xl p-6 space-y-3 text-sm">
+            <div className="flex items-center gap-2 text-[#D4AF37] font-bold">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h2>OPHIREUM AI Innovation Network Temporarily Disabled</h2>
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              The AI Innovation Network module is currently disabled via runtime configuration (
+              <span className="font-mono text-slate-200">INNOVATION_NETWORK_ENABLED=false</span>). Core OPHIREUM NETWORK website, Client Portal, and enterprise services remain fully operational.
+            </p>
+            <button
+              type="button"
+              onClick={() => handleGo('/')}
+              className="px-4 py-2 text-xs font-semibold text-[#0B1220] bg-[#00C2C7] rounded-lg cursor-pointer"
+            >
+              Return to OPHIREUM NETWORK Home
+            </button>
+          </div>
+        ) : (
+          children
+        )}
+      </main>
 
       <footer className="bg-[#080d18] border-t border-slate-800 mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-slate-400">
           <div className="space-y-1.5">
             <p className="font-semibold text-white">
-              OPHIREUM AI INNOVATION NETWORK 1.0 · {COMPANY_CONFIG.name}
+              OPHIREUM AI INNOVATION NETWORK 2.0 · {COMPANY_CONFIG.name}
             </p>
             <p>
               DTI Registration No. 7567003 · {COMPANY_CONFIG.address.line1}, {COMPANY_CONFIG.address.zone}

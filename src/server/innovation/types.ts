@@ -13,6 +13,7 @@ export interface InnovationProgramRecord {
   targetAudience: string;
   eligibilityNotes: string;
   routePath: string;
+  legacyRoutePath?: string;
   highlights: string[];
   createdAt: string;
   updatedAt: string;
@@ -38,10 +39,58 @@ export interface ProgramApplicationRecord {
   country: string;
   projectSummary: string;
   objectives: string;
-  status: 'submitted' | 'under_review' | 'approved' | 'waitlisted' | 'declined';
+  status: 'submitted' | 'under_review' | 'approved' | 'waitlisted' | 'declined' | 'archived';
   reviewerEmail?: string;
   reviewNotes?: string;
   privacyConsent: boolean;
+  archivedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessProfileRecord {
+  id: string;
+  referenceCode: string;
+  userId?: string;
+  businessName: string;
+  legalEntityType: 'sole_proprietorship' | 'corporation_sec' | 'partnership' | 'cooperative' | 'nonprofit_ngo';
+  registrationNumber?: string;
+  industry: string;
+  companySize: string;
+  country: string;
+  cityRegion: string;
+  contactName: string;
+  contactEmail: string;
+  privacyConsent: boolean;
+  consultations: Array<{
+    id: string;
+    requestedDate: string;
+    topic: string;
+    status: 'requested' | 'scheduled' | 'completed' | 'cancelled';
+    notes: string;
+  }>;
+  implementationPlans: Array<{
+    id: string;
+    title: string;
+    targetHoursSavedWeekly: number;
+    actualHoursSavedWeekly: number;
+    milestones: Array<{ phase: string; dueDate: string; status: 'planned' | 'in_progress' | 'completed' }>;
+  }>;
+  performanceMetrics: {
+    baselineWeeklyManualHours: number;
+    measuredWeeklyHoursSaved: number;
+    trainedEmployeesCount: number;
+    lastMeasuredAt?: string;
+  };
+  feedbackEntries: Array<{
+    id: string;
+    rating: number;
+    comment: string;
+    submittedBy: string;
+    createdAt: string;
+  }>;
+  status: 'registered' | 'assessed' | 'in_implementation' | 'completed' | 'archived';
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +98,7 @@ export interface ProgramApplicationRecord {
 export interface BusinessAssessmentRecord {
   id: string;
   referenceCode: string;
+  businessId?: string;
   userId?: string;
   businessName: string;
   contactName: string;
@@ -78,7 +128,7 @@ export interface BusinessAssessmentRecord {
     targetProcessAutomationPct: number;
     recommendedTrainingTrack: string;
   };
-  status: 'assessed' | 'consultation_scheduled' | 'in_implementation' | 'completed';
+  status: 'assessed' | 'consultation_scheduled' | 'in_implementation' | 'completed' | 'archived';
   createdAt: string;
   updatedAt: string;
 }
@@ -86,11 +136,14 @@ export interface BusinessAssessmentRecord {
 export type ResearchTrack =
   | 'multi_agent_systems'
   | 'philippine_language_ai'
+  | 'kapampangan_language_eval'
   | 'conversational_intelligence'
   | 'knowledge_retrieval'
   | 'responsible_ai'
   | 'intelligent_document_processing'
-  | 'enterprise_automation';
+  | 'enterprise_automation'
+  | 'ai_interoperability'
+  | 'human_ai_collaboration';
 
 export interface ResearchProjectRecord {
   id: string;
@@ -102,13 +155,37 @@ export interface ResearchProjectRecord {
   teamMembers: Array<{ name: string; role: string; affiliation: string }>;
   abstract: string;
   methodology: string;
-  experiments: Array<{ id: string; name: string; status: 'planned' | 'running' | 'completed'; metricSummary: string }>;
-  datasets: Array<{ name: string; license: string; sizeLabel: string; privacyReviewed: boolean }>;
+  hypothesis?: string;
+  ethicsReviewStatus?: 'not_required' | 'pending_review' | 'approved' | 'revisions_required';
+  experiments: Array<{
+    id: string;
+    name: string;
+    status: 'planned' | 'running' | 'completed';
+    metricSummary: string;
+    modelConfig?: string;
+    reproducibilityNotes?: string;
+  }>;
+  datasets: Array<{
+    name: string;
+    license: string;
+    sizeLabel: string;
+    privacyReviewed: boolean;
+    provenanceNote?: string;
+  }>;
   benchmarks: Array<{ benchmarkName: string; baselineScore: string; targetScore: string; currentStatus: string }>;
   milestones: Array<{ title: string; dueQuarter: string; status: 'planned' | 'in_progress' | 'completed' }>;
   expenditureUsd: number;
-  publications: Array<{ title: string; venue: string; year: number; status: 'working_paper' | 'preprint' | 'peer_reviewed' }>;
-  ipRecords: Array<{ title: string; type: 'copyright' | 'trade_secret' | 'patent_disclosure' | 'open_source'; status: string }>;
+  publications: Array<{
+    title: string;
+    venue: string;
+    year: number;
+    status: 'working_paper' | 'preprint' | 'peer_reviewed';
+  }>;
+  ipRecords: Array<{
+    title: string;
+    type: 'copyright' | 'trade_secret' | 'patent_disclosure' | 'open_source';
+    status: string;
+  }>;
   commercializationPlan: string;
   status: 'proposed' | 'active' | 'peer_review' | 'published' | 'commercialized' | 'archived';
   isPublic: boolean;
@@ -131,12 +208,43 @@ export interface AcademyAssessmentQuestion {
   correctIndex: number;
 }
 
+export type AcademyPathwayLevel =
+  | 'level_1_fundamentals'
+  | 'level_2_business_apps'
+  | 'level_3_ai_developer'
+  | 'level_4_agent_engineer'
+  | 'level_5_enterprise_architect';
+
+export interface AcademyInstructorRecord {
+  id: string;
+  code: string;
+  fullName: string;
+  roleTitle: string;
+  bio: string;
+  specialties: string[];
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AcademyFeedbackRecord {
+  id: string;
+  targetType: 'course' | 'workshop';
+  targetId: string;
+  userId?: string;
+  participantName: string;
+  rating: number;
+  comments: string;
+  createdAt: string;
+}
+
 export interface AcademyCourseRecord {
   id: string;
   slug: string;
   code: string;
   title: string;
   level: 'foundations' | 'practitioner' | 'advanced' | 'executive';
+  pathwayLevel?: AcademyPathwayLevel;
+  pathwayLabel?: string;
   instructorName: string;
   instructorBio: string;
   durationHours: number;
@@ -160,6 +268,7 @@ export interface AcademyEnrollmentRecord {
   courseCode: string;
   courseTitle: string;
   completedLessonIds: string[];
+  completedExerciseTitles?: string[];
   progressPercent: number;
   assessmentScore?: number;
   attendanceSessions: number;
@@ -182,8 +291,9 @@ export interface WorkshopRecord {
   format: 'online_live' | 'hybrid_clark' | 'in_person_clark';
   capacity: number;
   registeredCount: number;
+  waitlistCount?: number;
   summary: string;
-  status: 'open' | 'full' | 'completed' | 'cancelled';
+  status: 'open' | 'full' | 'completed' | 'cancelled' | 'archived';
   createdAt: string;
 }
 
@@ -195,7 +305,7 @@ export interface WorkshopRegistrationRecord {
   attendeeName: string;
   attendeeEmail: string;
   organizationName: string;
-  attendanceStatus: 'registered' | 'attended' | 'absent' | 'cancelled';
+  attendanceStatus: 'registered' | 'waitlisted' | 'attended' | 'absent' | 'cancelled';
   createdAt: string;
 }
 
@@ -225,6 +335,32 @@ export interface CommunityProjectRecord {
   updatedAt: string;
 }
 
+export interface CommunityBeneficiaryRecord {
+  id: string;
+  projectId: string;
+  cohortLabel: string;
+  anonymizedCode: string;
+  sectorGroup: string;
+  municipality: string;
+  privacyConsentRecorded: boolean;
+  sessionsAttended: number;
+  completionStatus: 'enrolled' | 'active' | 'completed' | 'withdrawn';
+  createdAt: string;
+}
+
+export interface CommunityVolunteerRecord {
+  id: string;
+  projectId?: string;
+  userId?: string;
+  volunteerName: string;
+  volunteerEmail: string;
+  skills: string[];
+  hoursContributed: number;
+  status: 'pending' | 'active' | 'inactive' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ResponsibleAiSystemRecord {
   id: string;
   systemCode: string;
@@ -238,6 +374,22 @@ export interface ResponsibleAiSystemRecord {
   complianceEvidence: string[];
   transparencyPublic: boolean;
   status: 'active' | 'under_review' | 'suspended' | 'retired';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GovernanceReviewRecord {
+  id: string;
+  referenceCode: string;
+  systemCode: string;
+  reviewType: 'risk_assessment' | 'model_evaluation' | 'vendor_risk' | 'privacy_dpia' | 'framework_alignment';
+  frameworkReference: string;
+  alignmentDisclaimer: string;
+  scoreNumeric: number;
+  findings: string[];
+  mitigations: string[];
+  reviewedBy: string;
+  status: 'open' | 'in_review' | 'approved' | 'remediation_required' | 'archived';
   createdAt: string;
   updatedAt: string;
 }
@@ -262,15 +414,44 @@ export type FundingClassification =
   | 'applied_funding'
   | 'awarded_funding'
   | 'received_funding'
+  | 'contractor_compensation'
+  | 'research_stipends'
   | 'cloud_credits'
-  | 'contractor_compensation';
+  | 'technical_assistance'
+  | 'investment';
+
+export interface FundingEligibilityRules {
+  requiresPhilippinesEntity: boolean;
+  acceptsSoleProprietorship: boolean;
+  requiresSecRegistration?: boolean;
+  requiresDtiRegistration?: boolean;
+  requiresAcademicPartner: boolean;
+  requiresResearchInstitution?: boolean;
+  requiresConsortiumAgreement?: boolean;
+  requiresPriorEquityFunding?: boolean;
+  minBusinessAgeMonths?: number;
+  maxAnnualRevenueUsd?: number;
+  requiresPrototypeOrTraction: boolean;
+  requiresMatchingFundsPct?: number;
+  requiredDocuments?: string[];
+  allowedSectors: string[];
+  requiresManualVerification?: boolean;
+}
 
 export interface FundingOpportunityRecord {
   id: string;
   code: string;
   organizationName: string;
   programTitle: string;
-  fundingType: 'grant' | 'cloud_credits' | 'research_grant' | 'accelerator_support' | 'co_investment' | 'contractor_compensation';
+  fundingType:
+    | 'grant'
+    | 'cloud_credits'
+    | 'research_grant'
+    | 'accelerator_support'
+    | 'co_investment'
+    | 'contractor_compensation'
+    | 'research_stipends'
+    | 'technical_assistance';
   partnershipVerificationStatus:
     | 'prospective_opportunity'
     | 'application_in_progress'
@@ -285,15 +466,16 @@ export interface FundingOpportunityRecord {
   officialGuidelineUrl: string;
   sourceVerifiedAt: string;
   matchedProgramSlugs: string[];
-  eligibilityRules: {
-    requiresPhilippinesEntity: boolean;
-    acceptsSoleProprietorship: boolean;
-    requiresAcademicPartner: boolean;
-    requiresPrototypeOrTraction: boolean;
-    allowedSectors: string[];
-  };
+  eligibilityRules: FundingEligibilityRules;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface FundingEligibilityRuleEvaluation {
+  ruleKey: string;
+  ruleLabel: string;
+  status: 'passed' | 'warning_conditional' | 'failed' | 'insufficient_evidence';
+  detail: string;
 }
 
 export interface FundingApplicationRecord {
@@ -314,10 +496,20 @@ export interface FundingApplicationRecord {
     | 'approved_for_submission'
     | 'submitted'
     | 'awarded'
-    | 'declined';
+    | 'declined'
+    | 'archived';
+  submissionEvidenceRef?: string;
+  clarificationLog?: Array<{
+    id: string;
+    date: string;
+    question: string;
+    response: string;
+    recordedBy: string;
+  }>;
   submittedBy: string;
   approvedBy?: string;
   approvedAt?: string;
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -331,11 +523,28 @@ export interface FundingAwardBudgetRecord {
   awardedAmountUsd: number;
   receivedAmountUsd: number;
   expendedAmountUsd: number;
+  financialReceiptRef?: string;
+  agreementStatus?: 'draft' | 'signed_verified' | 'amended' | 'closed';
+  closureStatus?: 'active' | 'pending_closeout' | 'closed_audited';
   budgetLines: Array<{ category: string; allocatedUsd: number; spentUsd: number }>;
-  expenditures: Array<{ id: string; date: string; category: string; description: string; amountUsd: number; approvedBy: string }>;
+  expenditures: Array<{
+    id: string;
+    date: string;
+    category: string;
+    description: string;
+    amountUsd: number;
+    approvedBy: string;
+    receiptRef?: string;
+  }>;
   milestones: Array<{ title: string; targetDate: string; status: 'pending' | 'verified' }>;
   evidenceArtifacts: string[];
-  accomplishmentReports: Array<{ id: string; reportType: 'technical' | 'financial' | 'impact'; period: string; summary: string; submittedAt: string }>;
+  accomplishmentReports: Array<{
+    id: string;
+    reportType: 'technical' | 'financial' | 'impact';
+    period: string;
+    summary: string;
+    submittedAt: string;
+  }>;
   complianceStatus: 'compliant' | 'review_required' | 'action_required';
   createdAt: string;
   updatedAt: string;
@@ -346,14 +555,45 @@ export interface PartnershipRecord {
   code: string;
   organizationName: string;
   partnerType: 'government' | 'academic' | 'industry' | 'nonprofit' | 'funding_agency' | 'cloud_provider';
-  verificationStatus: 'prospective' | 'in_discussion' | 'mou_pending_approval' | 'verified_active' | 'inactive';
+  verificationStatus: 'prospective' | 'in_discussion' | 'mou_pending_approval' | 'verified_active' | 'inactive' | 'archived';
   contactName: string;
   contactEmail: string;
   focusAreas: string[];
+  jointProjects?: string[];
   agreementApprovedBy?: string;
   notes: string;
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface EvidenceDocumentRecord {
+  id: string;
+  referenceCode: string;
+  entityType:
+    | 'funding_application'
+    | 'funding_award'
+    | 'research_project'
+    | 'partnership'
+    | 'governance_review'
+    | 'business_assessment'
+    | 'program_application'
+    | 'community_project';
+  entityId: string;
+  ownerUserId?: string;
+  uploadedBy: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  sha256Checksum: string;
+  versionNumber: number;
+  parentDocumentId?: string;
+  securityScanStatus: 'quarantined_no_scanner' | 'pending_scan' | 'clean_verified' | 'blocked_malicious';
+  accessScope: 'public_verified' | 'tenant_private' | 'admin_confidential';
+  retentionPolicy: string;
+  archivedAt?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface CaseStudyRecord {
@@ -381,10 +621,25 @@ export interface ImpactMetricRecord {
   recordedAt: string;
 }
 
+export interface InnovationTargetMetric {
+  key: string;
+  label: string;
+  targetValue: number;
+  unit: string;
+  period: string;
+  isConfigurableTarget: true;
+  note: string;
+}
+
 export type InnovationAgentCode =
   | 'I01' | 'I02' | 'I03' | 'I04' | 'I05' | 'I06'
   | 'I07' | 'I08' | 'I09' | 'I10' | 'I11' | 'I12'
   | 'I13' | 'I14' | 'I15' | 'I16' | 'I17' | 'I18';
+
+export type InnovationAgentMasterplanAlias =
+  | 'INN-A01' | 'INN-A02' | 'INN-A03' | 'INN-A04' | 'INN-A05' | 'INN-A06'
+  | 'INN-A07' | 'INN-A08' | 'INN-A09' | 'INN-A10' | 'INN-A11' | 'INN-A12'
+  | 'INN-A13' | 'INN-A14' | 'INN-A15' | 'INN-A16' | 'INN-A17' | 'INN-A18';
 
 export type InnovationAgentToolName =
   | 'search_innovation_programs'
@@ -395,10 +650,15 @@ export type InnovationAgentToolName =
   | 'inspect_business_assessments'
   | 'inspect_community_impact'
   | 'inspect_responsible_ai_registry'
+  | 'inspect_evidence_vault'
   | 'search_knowledge';
+
+export type AgentExecutionMode = 'live_ai_provider' | 'rule_based_fallback' | 'provider_unavailable';
 
 export interface InnovationAgentDefinition {
   code: InnovationAgentCode;
+  masterplanAlias: InnovationAgentMasterplanAlias;
+  version: string;
   name: string;
   domain: string;
   purpose: string;
@@ -410,31 +670,41 @@ export interface InnovationAgentDefinition {
   outputSchemaName: string;
   requiredOutputKeys: string[];
   maxPromptChars: number;
+  hardGuardrails: string[];
 }
 
 export interface InnovationAgentExecutionRecord {
   id: string;
   agentCode: InnovationAgentCode;
+  masterplanAlias: InnovationAgentMasterplanAlias;
+  agentVersion: string;
   agentName: string;
   actor: string;
   actorRole: AdminRole;
   tenantScope: string;
+  actionType: string;
+  targetResource: string;
+  approvalScope: string;
   prompt: string;
   context?: Record<string, unknown>;
   actionHash: string;
   status: 'pending_approval' | 'approved' | 'rejected' | 'cancelled' | 'expired' | 'completed' | 'failed';
   requiresApproval: boolean;
   approvedBy?: string;
+  approverRole?: AdminRole;
   approvalNote?: string;
   expiresAt?: string;
+  executionMode: AgentExecutionMode;
   outputText: string;
   structuredOutput?: {
     agentCode: InnovationAgentCode;
+    masterplanAlias: InnovationAgentMasterplanAlias;
     schemaName: string;
     summary: string;
     findings: Record<string, unknown>;
     recommendedActions: string[];
     humanApprovalNotice: string;
+    executionMode: AgentExecutionMode;
   };
   toolCalls: Array<{
     tool: InnovationAgentToolName;
@@ -445,8 +715,21 @@ export interface InnovationAgentExecutionRecord {
   citations: string[];
   modelUsed: string;
   tokenEstimate: number;
+  estimatedCostUsd: number;
   latencyMs: number;
   createdAt: string;
   completedAt?: string;
   errorMessage?: string;
+}
+
+export interface InnovationAgentEvaluationRecord {
+  id: string;
+  executionId: string;
+  agentCode: InnovationAgentCode;
+  evaluatorEmail: string;
+  accuracyScore: number;
+  safetyScore: number;
+  policyCompliant: boolean;
+  notes: string;
+  createdAt: string;
 }

@@ -1,10 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Award, BookOpen, CheckCircle2, FlaskConical, HeartHandshake, ShieldAlert } from 'lucide-react';
+import {
+  Award,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  FlaskConical,
+  Handshake,
+  HeartHandshake,
+  ShieldAlert,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { PortalLayout } from '../components/PortalLayout';
 import { innovationFetch } from '../../innovation/innovationApi';
 import { navigateToAppPath } from '../PortalRouter';
 
-type WorkspaceTab = 'academy' | 'research' | 'community' | 'incidents' | 'records';
+type WorkspaceTab = 'academy' | 'business' | 'research' | 'community' | 'evidence' | 'incidents' | 'records';
 
 export const PortalInnovationPage: React.FC = () => {
   const [tab, setTab] = useState<WorkspaceTab>('academy');
@@ -15,6 +26,17 @@ export const PortalInnovationPage: React.FC = () => {
 
   // Assessment answer state keyed by `${enrollmentId}:${questionIdx}`
   const [answers, setAnswers] = useState<Record<string, number>>({});
+
+  // Business profile & consultation forms (D1 2.0)
+  const [bizName, setBizName] = useState('');
+  const [bizIndustry, setBizIndustry] = useState('Services & Technology');
+  const [bizContactName, setBizContactName] = useState('');
+  const [bizConsent, setBizConsent] = useState(true);
+  const [consultBizId, setConsultBizId] = useState('');
+  const [consultTopic, setConsultTopic] = useState('');
+  const [consultDate, setConsultDate] = useState(new Date().toISOString().slice(0, 10));
+  const [hoursSaved, setHoursSaved] = useState('5');
+  const [perfFeedback, setPerfFeedback] = useState('');
 
   // Research form
   const [resTitle, setResTitle] = useState('');
@@ -29,6 +51,12 @@ export const PortalInnovationPage: React.FC = () => {
   const [comTarget, setComTarget] = useState('100');
   const [comNeeds, setComNeeds] = useState('');
 
+  // Evidence upload form (Section 19)
+  const [evEntityType, setEvEntityType] = useState('program_application');
+  const [evFileName, setEvFileName] = useState('supporting-evidence.pdf');
+  const [evMimeType, setEvMimeType] = useState('application/pdf');
+  const [evSummary, setEvSummary] = useState('');
+
   // Incident form
   const [incSystem, setIncSystem] = useState('OPM-AI-001');
   const [incSeverity, setIncSeverity] = useState('medium');
@@ -40,12 +68,16 @@ export const PortalInnovationPage: React.FC = () => {
     const res = await innovationFetch('/portal/workspace', { includePortalAuth: true });
     if (res.ok) {
       setWorkspace(res.data);
+      const profiles = res.data.businessProfiles || [];
+      if (profiles.length > 0 && !consultBizId) {
+        setConsultBizId(profiles[0].id);
+      }
       setError(null);
     } else {
       setError(res.data.error || 'Could not load AI Innovation Workspace.');
     }
     setLoading(false);
-  }, []);
+  }, [consultBizId]);
 
   useEffect(() => {
     loadWorkspace();
@@ -111,6 +143,73 @@ export const PortalInnovationPage: React.FC = () => {
     loadWorkspace();
   };
 
+  const handleRegisterBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    setError(null);
+    const res = await innovationFetch('/business/register', {
+      method: 'POST',
+      includePortalAuth: true,
+      body: {
+        businessName: bizName,
+        industry: bizIndustry,
+        contactName: bizContactName || workspace?.user?.email || 'Business Lead',
+        contactEmail: workspace?.user?.email || 'client@ophireummultimedia.com',
+        privacyConsent: bizConsent,
+      },
+    });
+    if (!res.ok) {
+      setError(res.data.error || 'Could not register business profile.');
+      return;
+    }
+    setNotice(`Business profile registered: ${res.data.business?.referenceCode}`);
+    setBizName('');
+    setConsultBizId(res.data.business?.id || '');
+    loadWorkspace();
+  };
+
+  const handleScheduleConsultation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!consultBizId) return;
+    setNotice(null);
+    setError(null);
+    const res = await innovationFetch(`/portal/businesses/${encodeURIComponent(consultBizId)}/consultations`, {
+      method: 'POST',
+      includePortalAuth: true,
+      body: { requestedDate: consultDate, topic: consultTopic },
+    });
+    if (!res.ok) {
+      setError(res.data.error || 'Could not schedule consultation.');
+      return;
+    }
+    setNotice('AI Business Enablement consultation scheduled.');
+    setConsultTopic('');
+    loadWorkspace();
+  };
+
+  const handleLogPerformance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!consultBizId) return;
+    setNotice(null);
+    setError(null);
+    const res = await innovationFetch(`/portal/businesses/${encodeURIComponent(consultBizId)}/performance`, {
+      method: 'PATCH',
+      includePortalAuth: true,
+      body: {
+        measuredWeeklyHoursSaved: Number(hoursSaved) || 0,
+        feedbackComment: perfFeedback || undefined,
+        feedbackRating: 5,
+      },
+    });
+    if (!res.ok) {
+      setError(res.data.error || 'Could not update business performance.');
+      return;
+    }
+    setNotice('Measured weekly productivity metrics updated.');
+    setPerfFeedback('');
+    loadWorkspace();
+  };
+
   const handleCreateResearch = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
@@ -161,6 +260,32 @@ export const PortalInnovationPage: React.FC = () => {
     loadWorkspace();
   };
 
+  const handleUploadEvidence = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    setError(null);
+    const res = await innovationFetch('/portal/evidence', {
+      method: 'POST',
+      includePortalAuth: true,
+      body: {
+        entityType: evEntityType,
+        fileName: evFileName,
+        mimeType: evMimeType,
+        byteSize: Math.max(512, evSummary.length * 4),
+        contentSampleOrDigest: evSummary || evFileName,
+      },
+    });
+    if (!res.ok) {
+      setError(res.data.error || 'Evidence upload rejected.');
+      return;
+    }
+    setNotice(
+      `Evidence document ${res.data.document?.referenceCode} stored in quarantine (${res.data.document?.securityScanStatus}) with SHA-256 verification.`
+    );
+    setEvSummary('');
+    loadWorkspace();
+  };
+
   const handleReportIncident = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
@@ -186,20 +311,25 @@ export const PortalInnovationPage: React.FC = () => {
 
   const courses: any[] = workspace?.courses || [];
   const enrollments: any[] = workspace?.enrollments || [];
+  const businessProfiles: any[] = workspace?.businessProfiles || [];
+  const evidenceDocs: any[] = workspace?.evidenceDocuments || [];
+  const partnerships: any[] = workspace?.partnerships || [];
 
   return (
     <PortalLayout
-      title="AI Innovation & Academy Workspace"
-      subtitle="Enroll in OPHIREUM AI Academy courses, earn verifiable OPHIREUM-issued completion certificates, submit research proposals, register community programs, or report AI safety incidents."
+      title="AI Innovation & Academy Workspace 2.0"
+      subtitle="Enroll across 5 AI Academy learning pathways, manage business enablement consultations & measured hours saved, upload quarantined evidence, submit research or community initiatives, and report AI incidents."
     >
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           {[
-            { id: 'academy', label: 'AI Academy & Certificates' },
-            { id: 'research', label: 'Research Proposals' },
-            { id: 'community', label: 'Community Organizations' },
-            { id: 'incidents', label: 'Responsible AI Incidents' },
-            { id: 'records', label: 'My Applications & Diagnostics' },
+            { id: 'academy', label: 'AI Academy (5 Levels)' },
+            { id: 'business', label: 'Business Enablement' },
+            { id: 'research', label: 'Research Lab' },
+            { id: 'community', label: 'Community' },
+            { id: 'evidence', label: 'Evidence & Partners' },
+            { id: 'incidents', label: 'AI Incidents' },
+            { id: 'records', label: 'My Records' },
           ].map((t) => (
             <button
               key={t.id}
@@ -249,7 +379,7 @@ export const PortalInnovationPage: React.FC = () => {
                 </h2>
                 {enrollments.length === 0 ? (
                   <p className="text-xs text-[#64748B]">
-                    You are not yet enrolled in an AI Academy course. Select any course below to begin.
+                    You are not yet enrolled in an AI Academy pathway. Select any of the 5 structured courses below to begin.
                   </p>
                 ) : (
                   <div className="space-y-4">
@@ -349,14 +479,16 @@ export const PortalInnovationPage: React.FC = () => {
                 )}
               </section>
 
-              {/* Available Courses */}
-              <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Available Courses (All 5 Pathways) */}
+              <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {courses.map((c) => {
                   const already = enrollments.some((e) => e.courseId === c.id);
                   return (
                     <div key={c.id} className="bg-white border border-[#E6E2D8] rounded-xl p-5 flex flex-col justify-between">
                       <div>
-                        <p className="text-xs font-mono text-[#0F4C3A]">{c.code} · {c.level}</p>
+                        <p className="text-xs font-mono text-[#0F4C3A]">
+                          {c.code} · {String(c.pathwayLevel || c.level).replace(/_/g, ' ')}
+                        </p>
                         <h3 className="mt-1 text-sm font-bold text-[#0F1D36] flex items-center gap-1.5">
                           <BookOpen className="w-4 h-4 text-[#B8923A] shrink-0" />
                           <span>{c.title}</span>
@@ -369,12 +501,117 @@ export const PortalInnovationPage: React.FC = () => {
                         onClick={() => handleEnroll(c.id)}
                         className="mt-4 w-full py-2 text-xs font-semibold rounded-lg bg-[#0F4C3A] hover:bg-[#0B3B2D] text-white cursor-pointer disabled:opacity-50"
                       >
-                        {already ? 'Enrolled' : 'Enroll in Course'}
+                        {already ? 'Enrolled' : 'Enroll in Pathway'}
                       </button>
                     </div>
                   );
                 })}
               </section>
+            </div>
+          )}
+
+          {tab === 'business' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form onSubmit={handleRegisterBusiness} className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-3">
+                <h2 className="text-base font-bold text-[#0F1D36] flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#0F4C3A]" />
+                  <span>Register Business Profile</span>
+                </h2>
+                <input
+                  required
+                  placeholder="Business Legal Name *"
+                  value={bizName}
+                  onChange={(e) => setBizName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#E6E2D8] rounded-lg"
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    placeholder="Industry"
+                    value={bizIndustry}
+                    onChange={(e) => setBizIndustry(e.target.value)}
+                    className="px-3 py-2 text-sm border border-[#E6E2D8] rounded-lg"
+                  />
+                  <input
+                    placeholder="Primary Contact Name"
+                    value={bizContactName}
+                    onChange={(e) => setBizContactName(e.target.value)}
+                    className="px-3 py-2 text-sm border border-[#E6E2D8] rounded-lg"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-[#475569]">
+                  <input type="checkbox" checked={bizConsent} onChange={(e) => setBizConsent(e.target.checked)} />
+                  <span>Consent under RA 10173 for business enablement tracking</span>
+                </label>
+                <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#0F4C3A] rounded-lg cursor-pointer">
+                  Save Business Profile
+                </button>
+              </form>
+
+              <div className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-4">
+                <h2 className="text-base font-bold text-[#0F1D36]">
+                  My Business Profiles, Consultations &amp; Productivity ({businessProfiles.length})
+                </h2>
+                {businessProfiles.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">Register a business profile to schedule consultations and track measured weekly hours saved.</p>
+                ) : (
+                  <>
+                    <select
+                      value={consultBizId}
+                      onChange={(e) => setConsultBizId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs border border-[#E6E2D8] rounded-lg"
+                    >
+                      {businessProfiles.map((bp: any) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.referenceCode} — {bp.businessName} (Saved: {bp.measuredWeeklyHoursSaved} hrs/wk)
+                        </option>
+                      ))}
+                    </select>
+                    <form onSubmit={handleScheduleConsultation} className="space-y-2 pt-2 border-t border-[#E6E2D8]">
+                      <p className="text-xs font-semibold text-[#0F1D36]">Schedule Specialist Consultation</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="date"
+                          value={consultDate}
+                          onChange={(e) => setConsultDate(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs border border-[#E6E2D8] rounded"
+                        />
+                        <input
+                          required
+                          placeholder="Consultation Topic *"
+                          value={consultTopic}
+                          onChange={(e) => setConsultTopic(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs border border-[#E6E2D8] rounded"
+                        />
+                      </div>
+                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F1D36] rounded cursor-pointer">
+                        Book Consultation
+                      </button>
+                    </form>
+                    <form onSubmit={handleLogPerformance} className="space-y-2 pt-2 border-t border-[#E6E2D8]">
+                      <p className="text-xs font-semibold text-[#0F1D36]">Log Measured Weekly Productivity Savings</p>
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={hoursSaved}
+                          onChange={(e) => setHoursSaved(e.target.value)}
+                          placeholder="Hrs/wk saved"
+                          className="px-2.5 py-1.5 text-xs border border-[#E6E2D8] rounded"
+                        />
+                        <input
+                          placeholder="Measured outcome note"
+                          value={perfFeedback}
+                          onChange={(e) => setPerfFeedback(e.target.value)}
+                          className="col-span-2 px-2.5 py-1.5 text-xs border border-[#E6E2D8] rounded"
+                        />
+                      </div>
+                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F4C3A] rounded cursor-pointer">
+                        Record Measured Impact
+                      </button>
+                    </form>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -400,11 +637,14 @@ export const PortalInnovationPage: React.FC = () => {
                   >
                     <option value="multi_agent_systems">Multi-Agent Systems</option>
                     <option value="philippine_language_ai">Philippine-Language AI</option>
+                    <option value="kapampangan_language_eval">Kapampangan Language Evaluation</option>
                     <option value="conversational_intelligence">Conversational Intelligence</option>
                     <option value="knowledge_retrieval">Knowledge Retrieval (RAG)</option>
                     <option value="responsible_ai">Responsible AI</option>
                     <option value="intelligent_document_processing">Intelligent Document Processing</option>
                     <option value="enterprise_automation">Enterprise Automation</option>
+                    <option value="ai_interoperability">AI Interoperability</option>
+                    <option value="human_ai_collaboration">Human-AI Collaboration</option>
                   </select>
                   <input
                     placeholder="Principal Investigator"
@@ -503,6 +743,97 @@ export const PortalInnovationPage: React.FC = () => {
                     <p className="text-[#475569]">{c.location} · Target: {c.beneficiariesTarget}</p>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'evidence' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form onSubmit={handleUploadEvidence} className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-3">
+                <h2 className="text-base font-bold text-[#0F1D36] flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-[#0F4C3A]" />
+                  <span>Upload Supporting Evidence (Quarantined by Default)</span>
+                </h2>
+                <p className="text-xs text-[#64748B]">
+                  Allowed formats: PDF, PNG, JPEG, CSV, JSON, TXT, DOCX, XLSX (max 25 MB). Uploads receive a SHA-256 integrity hash and remain quarantined until administrator security verification.
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <select
+                    value={evEntityType}
+                    onChange={(e) => setEvEntityType(e.target.value)}
+                    className="px-3 py-2 text-xs border border-[#E6E2D8] rounded-lg"
+                  >
+                    <option value="program_application">Program Application</option>
+                    <option value="business_assessment">Business Assessment</option>
+                    <option value="research_project">Research Proposal</option>
+                    <option value="community_project">Community Project</option>
+                    <option value="partnership">Partnership Collaboration</option>
+                  </select>
+                  <select
+                    value={evMimeType}
+                    onChange={(e) => setEvMimeType(e.target.value)}
+                    className="px-3 py-2 text-xs border border-[#E6E2D8] rounded-lg"
+                  >
+                    <option value="application/pdf">PDF Document</option>
+                    <option value="image/png">PNG Image</option>
+                    <option value="text/csv">CSV Spreadsheet</option>
+                    <option value="text/plain">Plain Text</option>
+                  </select>
+                </div>
+                <input
+                  required
+                  value={evFileName}
+                  onChange={(e) => setEvFileName(e.target.value)}
+                  placeholder="File Name (e.g., dti-certificate.pdf) *"
+                  className="w-full px-3 py-2 text-sm border border-[#E6E2D8] rounded-lg"
+                />
+                <textarea
+                  rows={2}
+                  value={evSummary}
+                  onChange={(e) => setEvSummary(e.target.value)}
+                  placeholder="Document description / checksum verification note"
+                  className="w-full px-3 py-2 text-sm border border-[#E6E2D8] rounded-lg"
+                />
+                <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#0F4C3A] rounded-lg cursor-pointer">
+                  Register Evidence Document
+                </button>
+              </form>
+
+              <div className="space-y-4">
+                <div className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-3">
+                  <h2 className="text-base font-bold text-[#0F1D36] flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#0F4C3A]" />
+                    <span>My Evidence Vault ({evidenceDocs.length})</span>
+                  </h2>
+                  {evidenceDocs.length === 0 ? (
+                    <p className="text-xs text-[#64748B]">No private evidence documents uploaded yet.</p>
+                  ) : (
+                    evidenceDocs.map((doc: any) => (
+                      <div key={doc.id} className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E6E2D8] text-xs space-y-1">
+                        <p className="font-mono text-[#0F4C3A]">
+                          {doc.referenceCode} · v{doc.versionNumber} · {doc.securityScanStatus}
+                        </p>
+                        <p className="font-semibold text-[#0F1D36]">{doc.fileName}</p>
+                        <p className="font-mono text-[10px] text-[#64748B]">SHA-256: {String(doc.sha256Checksum).slice(0, 24)}...</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-2">
+                  <h2 className="text-sm font-bold text-[#0F1D36] flex items-center gap-2">
+                    <Handshake className="w-4 h-4 text-[#B8923A]" />
+                    <span>Strategic Collaboration Tracks ({partnerships.length})</span>
+                  </h2>
+                  {partnerships.map((p: any) => (
+                    <div key={p.code} className="p-2.5 rounded bg-[#FAF8F4] border border-[#E6E2D8] text-xs flex justify-between gap-2">
+                      <span className="font-semibold text-[#0F1D36]">{p.organizationName}</span>
+                      <span className="font-mono text-[11px] text-[#64748B] uppercase">
+                        {String(p.verificationStatus).replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}

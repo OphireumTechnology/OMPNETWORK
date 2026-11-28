@@ -27,8 +27,11 @@ const InnovationRouteSwitch: React.FC = () => {
   switch (normalized) {
     case '/innovation':
       return <InnovationOverviewPage />;
+    // Canonical 2.0 routes + 1.0 backward-compatible aliases
+    case '/innovation/business-ai':
     case '/innovation/business-enablement':
       return <BusinessEnablementPage />;
+    case '/innovation/research':
     case '/innovation/research-lab':
       return <ResearchLabPage />;
     case '/innovation/academy':
@@ -47,12 +50,15 @@ const InnovationRouteSwitch: React.FC = () => {
       return <ResearchPublicationsPage />;
     case '/innovation/case-studies':
       return <CaseStudiesPage />;
+    case '/innovation/impact':
     case '/innovation/impact-reports':
       return <CommunityImpactReportsPage />;
     case '/innovation/apply':
       return <ProgramApplicationsPage />;
+    case '/innovation/events':
     case '/innovation/workshops':
       return <WorkshopsEventsPage />;
+    case '/innovation/demos':
     case '/innovation/demo-center':
       return <AiDemoCenterPage />;
     default:

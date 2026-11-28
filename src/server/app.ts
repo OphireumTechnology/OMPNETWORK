@@ -77,6 +77,7 @@ export interface AppDependencies {
   geminiClient?: GoogleGenAI | null;
   sessionSecret?: string;
   rateLimitMaxOverride?: number;
+  innovationPersistDir?: string | null;
 }
 
 const APP_STARTED_AT = Date.now();
@@ -462,7 +463,13 @@ export function createApp(deps: AppDependencies = {}): {
 
   const knowledgeService = new CentralKnowledgeService(ai);
   const workforceService = new EnterpriseAiWorkforceService(knowledgeService, ai, { portalRepo, db });
-  const innovationRepo = new InnovationRepository({ postgresPool: sharedPgPool });
+  const innovationRepo = new InnovationRepository({
+    postgresPool: sharedPgPool,
+    persistDir: deps.innovationPersistDir,
+  });
+  if (sharedPgPool && sharedPgPool.isConfigured) {
+    void innovationRepo.hydrateFromPostgres();
+  }
   const innovationAgentService = new InnovationAgentService({
     repo: innovationRepo,
     knowledgeService,
