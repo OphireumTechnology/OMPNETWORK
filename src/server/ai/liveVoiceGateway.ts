@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { IncomingMessage, Server as HttpServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, Modality } from '@google/genai';
+import { OpenAIFrontDesk, OPENAI_AUDIO_RATE, OPENAI_REALTIME_MODEL, OPENAI_REALTIME_VOICE } from './openaiFrontDesk';
 import {
   CATALOG_DIVISION_PRICE_RANGES,
   COMMERCIAL_PRICING_NOTICE,
@@ -12,8 +12,6 @@ import { RECEPTIONIST_TOOL_DECLARATIONS, ReceptionistToolExecutor } from './rece
 import { logStructured } from '../logger';
 import { sanitizePlainText } from '../validation';
 
-export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
-export const GEMINI_LIVE_VOICE_NAME = 'Zephyr';
 
 interface ClientLiveControlMessage {
   type:
@@ -26,9 +24,10 @@ interface ClientLiveControlMessage {
     | 'stop';
   sessionId?: string;
   sessionToken?: string;
+  voiceLease?: string;
   language?: 'en-US' | 'fil-PH';
   deviceLabel?: string;
-  data?: string; // base64 16kHz 16-bit PCM mono
+  data?: string; // base64 24kHz 16-bit PCM mono
   mimeType?: string;
   text?: string;
   muted?: boolean;
@@ -36,7 +35,7 @@ interface ClientLiveControlMessage {
 }
 
 export interface LiveVoiceGatewayDeps {
-  aiClient: GoogleGenAI | null;
+  aiClient: OpenAIFrontDesk | null;
   conversationStore: AiConversationStore;
   toolExecutor: ReceptionistToolExecutor;
   resolveCustomerUser?: (bearerToken: string) => Promise<{ id: string; email: string } | null>;
@@ -70,6 +69,9 @@ export function attachLiveVoiceGateway(
   deps: LiveVoiceGatewayDeps
 ): { wss: WebSocketServer; close: () => Promise<void> } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+  const activeProviderSessions = new Set<string>();
+  const configuredMax = Number(process.env.OPENAI_REALTIME_MAX_SESSIONS || 8);
+  const maxProviderSessions = Math.max(1, Math.min(100, Number.isFinite(configuredMax) ? configuredMax : 8));
 
   const onUpgrade = (req: IncomingMessage, socket: any, head: Buffer) => {
     const rawUrl = req.url || '/';
@@ -109,7 +111,22 @@ export function attachLiveVoiceGateway(
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const correlationId = `ws-${crypto.randomUUID().slice(0, 12)}`;
-    let liveSession: any = null;
+    let liveSession: WebSocket | null = null;
+    let realtimeReady = false;
+    let responseActive = false;
+    let sessionStarted = false;
+    let providerSessionKey: string | undefined;
+    let receivedAudioBytes = 0;
+    const handledToolCalls = new Set<string>();
+    const duration = Number(process.env.OPENAI_REALTIME_SESSION_SECONDS || 300);
+    const expiry = setTimeout(() => ws.close(1000, 'Voice session expired'),
+      Math.max(30, Math.min(900, Number.isFinite(duration) ? duration : 300)) * 1000);
+    expiry.unref();
+    const sendUpstream = (event: Record<string, unknown>) => {
+      if (liveSession?.readyState === WebSocket.OPEN && liveSession.bufferedAmount < 512 * 1024) {
+        liveSession.send(JSON.stringify(event));
+      }
+    };
     let activeSessionKey: string | null = null;
     let activeConversationSessionId: string | null = null;
     let activeAnonymousToken: string | undefined;
@@ -136,6 +153,9 @@ export function attachLiveVoiceGateway(
     };
 
     const cleanupLive = async (endReason: string) => {
+      clearTimeout(expiry);
+      realtimeReady = false;
+      if (providerSessionKey) activeProviderSessions.delete(providerSessionKey);
       if (liveSession) {
         try {
           liveSession.close();
@@ -155,7 +175,7 @@ export function attachLiveVoiceGateway(
         await deps.conversationStore
           .recordUsage({
             conversationSessionId: activeConversationSessionId,
-            modelName: deps.aiClient ? GEMINI_LIVE_MODEL : 'catalog_fallback',
+            modelName: deps.aiClient ? OPENAI_REALTIME_MODEL : 'catalog_fallback',
             modality: 'audio_live',
             inputTokens: 0,
             outputTokens: 0,
@@ -177,6 +197,11 @@ export function attachLiveVoiceGateway(
     };
 
     const handleStart = async (msg: ClientLiveControlMessage) => {
+      if (deps.aiClient && (typeof msg.sessionId !== 'string' || typeof msg.voiceLease !== 'string' ||
+          !deps.aiClient.verifyVoiceLease(msg.sessionId, msg.voiceLease))) {
+        ws.close(1008, 'Voice credential is invalid or expired');
+        return;
+      }
       activeLanguage = msg.language === 'fil-PH' ? 'fil-PH' : 'en-US';
       authUser = await resolveAuthFromReq();
 
@@ -194,11 +219,21 @@ export function attachLiveVoiceGateway(
       activeConversationSessionId = sessionResult.session.id;
       activeAnonymousToken = sessionResult.anonymousToken || msg.sessionToken;
 
+      if (deps.aiClient) {
+        if (closed) return;
+        if (activeProviderSessions.size >= maxProviderSessions || activeProviderSessions.has(activeSessionKey)) {
+          ws.close(1013, 'Live voice capacity is temporarily unavailable');
+          return;
+        }
+        providerSessionKey = activeSessionKey;
+        activeProviderSessions.add(providerSessionKey);
+      }
+
       const voiceRec = await deps.conversationStore.startVoiceSession({
         sessionKey: activeSessionKey,
         access: currentAccess(),
-        transport: deps.aiClient ? 'gemini_live_ws' : 'browser_fallback',
-        modelName: deps.aiClient ? GEMINI_LIVE_MODEL : 'catalog_fallback',
+        transport: deps.aiClient ? 'openai_realtime_ws' : 'browser_fallback',
+        modelName: deps.aiClient ? OPENAI_REALTIME_MODEL : 'catalog_fallback',
         language: activeLanguage,
         deviceLabel: msg.deviceLabel ? sanitizePlainText(msg.deviceLabel, 80) : undefined,
       });
@@ -211,7 +246,7 @@ export function attachLiveVoiceGateway(
         payload: {
           voiceSessionId: voiceRec.id,
           transport: voiceRec.transport,
-          geminiLiveActive: Boolean(deps.aiClient),
+          realtimeActive: Boolean(deps.aiClient),
           rawAudioPersisted: false,
         },
       });
@@ -226,17 +261,21 @@ export function attachLiveVoiceGateway(
           sessionToken: sessionResult.anonymousToken || undefined,
           voiceSessionId: voiceRec.id,
           transport: 'browser_fallback',
-          geminiLiveActive: false,
+          realtimeActive: false,
           model: null,
-          inputSampleRate: 16000,
+          inputSampleRate: OPENAI_AUDIO_RATE,
           outputSampleRate: 24000,
           sharedTurnCount: priorMessages.length,
           degradedNotice:
-            'Server GEMINI_API_KEY is not configured for Gemini Live audio streaming. Text input and browser/WAV voice fallback remain active.',
+            'Server OPENAI_API_KEY is not configured for OpenAI Realtime audio streaming. Text input and browser/WAV voice fallback remain active.',
         });
         return;
       }
 
+      const readOnlyTools = new Set([
+        'discover_services', 'search_company_knowledge', 'prepare_indicative_quotation',
+        'check_consultation_availability', 'get_my_orders', 'get_my_projects', 'escalate_to_human',
+      ]);
       try {
         const recentHistorySummary = priorMessages
           .slice(-6)
@@ -247,63 +286,131 @@ export function attachLiveVoiceGateway(
           ? `${buildLiveReceptionistInstruction(activeLanguage)}\n\nRECENT CONVERSATION CONTEXT:\n${recentHistorySummary}`
           : buildLiveReceptionistInstruction(activeLanguage);
 
-        liveSession = await deps.aiClient.live.connect({
-          model: GEMINI_LIVE_MODEL,
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: GEMINI_LIVE_VOICE_NAME },
+        const provider = deps.aiClient.openRealtime(OPENAI_REALTIME_MODEL);
+        liveSession = provider;
+        const fail = () => {
+          if (closed || liveSession !== provider) return;
+          liveSession = null;
+          realtimeReady = false;
+          if (providerSessionKey) activeProviderSessions.delete(providerSessionKey);
+          deps.aiClient?.reportRealtimeAvailability(false);
+          provider.terminate();
+          sendJson({
+            type: 'error', code: 'OPENAI_REALTIME_UNAVAILABLE',
+            message: 'Live voice is temporarily unavailable. You can continue by text.',
+            recoverable: true,
+          });
+          ws.close(1011, 'Voice provider unavailable');
+        };
+        const setupTimeout = setTimeout(fail, 8000);
+        setupTimeout.unref();
+        provider.on('error', fail);
+        provider.on('close', () => {
+          clearTimeout(setupTimeout);
+          fail();
+        });
+        provider.once('open', () => {
+          sendUpstream({
+            type: 'session.update',
+            session: {
+              type: 'realtime',
+              instructions: systemInstruction,
+              output_modalities: ['audio'],
+              max_output_tokens: 350,
+              audio: {
+                input: {
+                  format: { type: 'audio/pcm', rate: OPENAI_AUDIO_RATE },
+                  transcription: { model: 'gpt-realtime-whisper' },
+                  noise_reduction: { type: 'near_field' },
+                  turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true },
+                },
+                output: { format: { type: 'audio/pcm', rate: OPENAI_AUDIO_RATE }, voice: OPENAI_REALTIME_VOICE },
               },
+              tools: RECEPTIONIST_TOOL_DECLARATIONS.filter(tool => readOnlyTools.has(tool.name)).map(tool => ({
+                type: 'function',
+                name: tool.name,
+                description: tool.description,
+                parameters: JSON.parse(JSON.stringify(tool.parameters, (key, value) =>
+                  key === 'type' && typeof value === 'string' ? value.toLowerCase() : value)),
+              })),
             },
-            systemInstruction: {
-              parts: [{ text: systemInstruction }],
-            },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            tools: [{ functionDeclarations: RECEPTIONIST_TOOL_DECLARATIONS }],
-          },
-          callbacks: {
-            onopen: () => {
-              sendJson({
-                type: 'session_ready',
-                sessionId: activeSessionKey,
-                sessionToken: sessionResult.anonymousToken || undefined,
-                voiceSessionId: voiceRec.id,
-                transport: 'gemini_live_ws',
-                geminiLiveActive: true,
-                model: GEMINI_LIVE_MODEL,
-                voiceName: GEMINI_LIVE_VOICE_NAME,
-                inputSampleRate: 16000,
-                outputSampleRate: 24000,
-                sharedTurnCount: priorMessages.length,
-              });
-            },
-            onmessage: (serverMsg: any) => {
-              void handleGeminiLiveServerMessage(serverMsg);
-            },
-            onerror: (err: any) => {
-              logStructured('warn', 'gemini_live_ws_error', {
-                correlationId,
-                sessionId: activeSessionKey,
-                error: err?.message || String(err),
-              });
-              sendJson({
-                type: 'error',
-                code: 'GEMINI_LIVE_ERROR',
-                message: 'Realtime audio stream interrupted. Switching to fallback voice or reconnect.',
-                recoverable: true,
-              });
-            },
-            onclose: () => {
-              if (!closed) {
-                sendJson({ type: 'upstream_closed', recoverable: true });
+          });
+        });
+        let eventQueue = Promise.resolve();
+        provider.on('message', raw => {
+          eventQueue = eventQueue.then(async () => {
+            if (closed || liveSession !== provider) return;
+            const event = JSON.parse(raw.toString());
+            switch (event.type) {
+              case 'session.updated':
+                clearTimeout(setupTimeout);
+                realtimeReady = true;
+                deps.aiClient?.reportRealtimeAvailability(true);
+                sendJson({
+                  type: 'session_ready', sessionId: activeSessionKey,
+                  sessionToken: sessionResult.anonymousToken || undefined,
+                  voiceSessionId: voiceRec.id, transport: 'openai_realtime_ws',
+                  realtimeActive: true, provider: 'openai',
+                  model: OPENAI_REALTIME_MODEL, voiceName: OPENAI_REALTIME_VOICE,
+                  inputSampleRate: OPENAI_AUDIO_RATE, outputSampleRate: OPENAI_AUDIO_RATE,
+                  sharedTurnCount: priorMessages.length,
+                });
+                if (!priorMessages.length) sendUpstream({
+                  type: 'response.create',
+                  response: { instructions: 'Give one brief professional OPHIREUM greeting and offer to help.' },
+                });
+                break;
+              case 'input_audio_buffer.speech_started':
+                await handleRealtimeMessage({ serverContent: { interrupted: true } });
+                break;
+              case 'response.created':
+                responseActive = true;
+                sendJson({ type: 'thinking' });
+                break;
+              case 'response.output_audio.delta':
+                await handleRealtimeMessage({ serverContent: { modelTurn: { parts: [
+                  { inlineData: { data: event.delta, mimeType: 'audio/pcm;rate=24000' } },
+                ] } } });
+                break;
+              case 'conversation.item.input_audio_transcription.completed':
+                await handleRealtimeMessage({ serverContent: { inputTranscription: { text: event.transcript }, turnComplete: true } });
+                break;
+              case 'response.output_audio_transcript.done':
+                await handleRealtimeMessage({ serverContent: { outputTranscription: { text: event.transcript }, turnComplete: true } });
+                break;
+              case 'response.done': {
+                responseActive = false;
+                const functionCalls = [];
+                let rejectedCall = false;
+                for (const item of event.response?.output || []) {
+                  if (item.type !== 'function_call' || !item.call_id || handledToolCalls.has(item.call_id)) continue;
+                  handledToolCalls.add(item.call_id);
+                  let args;
+                  try { args = JSON.parse(item.arguments || '{}'); } catch { args = null; }
+                  if (readOnlyTools.has(item.name) && args && typeof args === 'object' && !Array.isArray(args)) {
+                    functionCalls.push({ id: item.call_id, name: item.name, args });
+                  } else {
+                    rejectedCall = true;
+                    sendUpstream({ type: 'conversation.item.create', item: {
+                      type: 'function_call_output', call_id: item.call_id,
+                      output: JSON.stringify({ error: 'Use the authorized portal workflow for this request.' }),
+                    } });
+                  }
+                }
+                if (functionCalls.length) await handleRealtimeMessage({ toolCall: { functionCalls } });
+                else if (rejectedCall) {
+                  sendUpstream({ type: 'response.create' });
+                }
+                break;
               }
-            },
-          },
+              case 'error':
+                if (!realtimeReady || event.error?.type === 'insufficient_quota') fail();
+                break;
+            }
+          }).catch(() => fail());
         });
       } catch (err: any) {
-        logStructured('warn', 'gemini_live_connect_failed', {
+        logStructured('warn', 'openai_realtime_connect_failed', {
           correlationId,
           sessionId: activeSessionKey,
           error: err?.message,
@@ -314,15 +421,15 @@ export function attachLiveVoiceGateway(
           sessionToken: sessionResult.anonymousToken || undefined,
           voiceSessionId: voiceRec.id,
           transport: 'browser_fallback',
-          geminiLiveActive: false,
+          realtimeActive: false,
           sharedTurnCount: priorMessages.length,
           degradedNotice:
-            'Gemini Live upstream connection could not be established. Fallback voice and text consultation remain active.',
+            'OpenAI Realtime upstream connection could not be established. Fallback voice and text consultation remain active.',
         });
       }
     };
 
-    const handleGeminiLiveServerMessage = async (message: any) => {
+    const handleRealtimeMessage = async (message: any) => {
       if (!activeSessionKey || !activeConversationSessionId || closed) return;
 
       if (message?.serverContent?.interrupted) {
@@ -390,7 +497,7 @@ export function attachLiveVoiceGateway(
               sender: 'assistant',
               channel: 'live_audio',
               content: finalAi,
-              metadata: { model: GEMINI_LIVE_MODEL, voiceName: GEMINI_LIVE_VOICE_NAME },
+              metadata: { model: OPENAI_REALTIME_MODEL, voiceName: OPENAI_REALTIME_VOICE },
             })
             .catch(() => undefined);
         }
@@ -433,16 +540,12 @@ export function attachLiveVoiceGateway(
           });
         }
 
-        if (liveSession && typeof liveSession.sendToolResponse === 'function') {
-          try {
-            liveSession.sendToolResponse({ functionResponses });
-          } catch (err: any) {
-            logStructured('warn', 'gemini_live_tool_response_failed', {
-              correlationId,
-              error: err?.message,
-            });
-          }
+        for (const result of functionResponses) {
+          sendUpstream({ type: 'conversation.item.create', item: {
+            type: 'function_call_output', call_id: result.id, output: JSON.stringify(result.response),
+          } });
         }
+        sendUpstream({ type: 'response.create' });
       }
     };
 
@@ -461,6 +564,8 @@ export function attachLiveVoiceGateway(
               return;
 
             case 'start':
+              if (sessionStarted) return;
+              sessionStarted = true;
               await handleStart(parsed);
               return;
 
@@ -470,6 +575,7 @@ export function attachLiveVoiceGateway(
               return;
 
             case 'interrupt':
+              if (responseActive) sendUpstream({ type: 'response.cancel' });
               interruptionCount += 1;
               sendJson({ type: 'interrupted', interruptionCount, source: 'client' });
               if (activeConversationSessionId) {
@@ -485,17 +591,15 @@ export function attachLiveVoiceGateway(
               return;
 
             case 'audio_chunk': {
-              if (isMuted || !parsed.data) return;
-              // Never persist raw audio bytes — forward directly to Gemini Live API only
-              inputChunksCount += 1;
-              if (liveSession && typeof liveSession.sendRealtimeInput === 'function') {
-                liveSession.sendRealtimeInput({
-                  audio: {
-                    data: parsed.data,
-                    mimeType: 'audio/pcm;rate=16000',
-                  },
-                });
+              if (isMuted || !realtimeReady || typeof parsed.data !== 'string' ||
+                  parsed.data.length > 32_768 || !/^[A-Za-z0-9+/]+={0,2}$/.test(parsed.data)) return;
+              receivedAudioBytes += Buffer.byteLength(parsed.data, 'base64');
+              if (receivedAudioBytes > OPENAI_AUDIO_RATE * 2 * 300) {
+                ws.close(1008, 'Voice audio allowance reached');
+                return;
               }
+              inputChunksCount += 1;
+              sendUpstream({ type: 'input_audio_buffer.append', audio: parsed.data });
               return;
             }
 
@@ -512,11 +616,11 @@ export function attachLiveVoiceGateway(
               });
               sendJson({ type: 'transcript', sender: 'user', text, isFinal: true });
 
-              if (liveSession && typeof liveSession.sendClientContent === 'function') {
-                liveSession.sendClientContent({
-                  turns: [{ role: 'user', parts: [{ text }] }],
-                  turnComplete: true,
-                });
+              if (realtimeReady) {
+                sendUpstream({ type: 'conversation.item.create', item: {
+                  type: 'message', role: 'user', content: [{ type: 'input_text', text }],
+                } });
+                sendUpstream({ type: 'response.create' });
               } else {
                 const discovery = await deps.toolExecutor.execute(
                   'discover_services',

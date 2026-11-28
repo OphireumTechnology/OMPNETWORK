@@ -239,7 +239,7 @@ describe('Phases 21–24: Persistent AI Conversations, Realtime Live Voice WebSo
     const ready = received.find((m) => m.type === 'session_ready');
     assert.ok(ready, 'Expected session_ready message');
     assert.equal(ready.sessionId, sessionId);
-    assert.equal(ready.geminiLiveActive, false, 'Must honestly report degraded mode when GEMINI_API_KEY is unset');
+    assert.equal(ready.realtimeActive, false, 'Must honestly report degraded mode when the realtime provider is unset');
     assert.ok(received.some((m) => m.type === 'pong'));
     assert.ok(received.some((m) => m.type === 'interrupted'));
     assert.ok(received.some((m) => m.type === 'transcript' && m.sender === 'assistant'));

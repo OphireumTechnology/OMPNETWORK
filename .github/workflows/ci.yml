@@ -36,13 +36,16 @@ jobs:
         run: npm run lint
 
       - name: Run unit, security, AI workforce, conversation persistence, and Phase 31-46 tests
-        run: npm run test:unit && npm run test:security
+        run: npm test && npm run test:security
 
       - name: Run real PostgreSQL 16 (PGlite) Migration 000-007, native PG integration & DR drill suites
         run: npm run test:migrations && npm run test:pg
 
       - name: Build production frontend and permanent backend server bundle
         run: npm run build:all
+
+      - name: Build the Railway runtime image
+        run: docker build --tag ompnetwork:ci .
 
       - name: Run compiled production server startup, fail-closed & SIGTERM smoke check
         run: npm run smoke:prod
@@ -55,7 +58,7 @@ jobs:
 
       - name: Static secret, SQL RLS, live-payments & raw-body webhook hygiene gate
         run: |
-          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY|RESEND_API_KEY|MFA_ENCRYPTION_KEY" src/components src/portal src/admin src/legal; then
+          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY|OPENAI_API_KEY|RESEND_API_KEY|MFA_ENCRYPTION_KEY" src/components src/portal src/admin src/legal src/services; then
             echo "Forbidden server secret identifier detected in client source!"
             exit 1
           fi

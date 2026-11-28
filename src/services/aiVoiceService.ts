@@ -2,16 +2,16 @@
  * OPHIREUM AI Solutions Consultant — Native Realtime Voice & Fallback Engine (Phase 22)
  *
  * Primary Mode:
- * - Backend-mediated WebSocket gateway (/api/voice/live) bridging to Gemini 3.8 Live API
+ * - Backend-mediated WebSocket gateway (/api/voice/live) bridging to OpenAI Realtime
  * - AudioWorkletNode 16kHz 16-bit PCM capture (with ScriptProcessorNode fallback)
  * - Dedicated 24kHz AudioContext gapless PCM playback queue (`nextStartTime`)
  * - Natural barge-in interruption (instant playback flush + server interrupt signal)
  * - Audio input device enumeration & switching (`enumerateDevices()`)
  * - Automatic session continuity via shared `sessionId` + `sessionToken` + reconnect
  *
- * Preserved Fallback Modes (when Gemini Live is unavailable or browser restricts WebSockets/Worklets):
+ * Preserved Fallback Modes (when OpenAI Realtime is unavailable or browser restricts WebSockets/Worklets):
  * - Web Speech API (SpeechRecognition) + MediaRecorder (/api/voice/transcribe)
- * - Backend Gemini WAV TTS (/api/voice/speak) + Browser SpeechSynthesis
+ * - Backend OpenAI WAV TTS (/api/voice/speak) + Browser SpeechSynthesis
  * - Full text consultation continuity
  */
 
@@ -43,7 +43,7 @@ export type VoiceLifecycleState =
   | 'ERROR';
 
 export type VoiceLanguage = 'en-US' | 'fil-PH';
-export type VoiceTransportKind = 'gemini_live_ws' | 'fallback_http';
+export type VoiceTransportKind = 'openai_realtime_ws' | 'fallback_http';
 
 export interface AudioInputDeviceOption {
   deviceId: string;
@@ -138,7 +138,8 @@ export class AIVoiceService {
 
   private isSpeakerMuted = false;
   private isMicMuted = false;
-  private serverGeminiAvailable = true;
+  private serverVoiceProviderAvailable = true;
+  private voiceLease?: string;
   private selectedDeviceId = '';
 
   private sessionId = '';
@@ -458,7 +459,7 @@ export class AIVoiceService {
             }
           }
 
-          // Dedicated 24kHz AudioContext for gapless Gemini Live PCM output playback
+          // Dedicated 24kHz AudioContext for gapless OpenAI Realtime PCM output playback
           try {
             this.playbackAudioContext = new AudioContextClass({ sampleRate: 24000 });
           } catch {
@@ -502,12 +503,13 @@ export class AIVoiceService {
           if (data.sessionToken) {
             this.sessionToken = data.sessionToken;
           }
+          this.voiceLease = typeof data.voiceLease === 'string' ? data.voiceLease : undefined;
           this.callbacks.onSessionId?.(this.sessionId, this.sessionToken || undefined);
-          this.serverGeminiAvailable = Boolean(data.serverGeminiAvailable);
-          if (!data.serverGeminiAvailable) {
+          this.serverVoiceProviderAvailable = Boolean(data.serverVoiceProviderAvailable ?? data.serverGeminiAvailable);
+          if (!this.serverVoiceProviderAvailable) {
             this.callbacks.onDegradedNotice?.(
               data.degradedNotice ||
-                'Live Gemini audio synthesis is in catalog-grounded fallback mode; browser speech and text chat remain active.'
+                'Live voice synthesis is in catalog-grounded fallback mode; browser speech and text chat remain active.'
             );
           } else {
             this.callbacks.onDegradedNotice?.(null);
@@ -517,15 +519,15 @@ export class AIVoiceService {
         if (this.isStaleSession(gen)) {
           return false;
         }
-        this.serverGeminiAvailable = false;
+        this.serverVoiceProviderAvailable = false;
         this.callbacks.onDegradedNotice?.(
           'Voice backend connection degraded. Using local fallback mode; text chat remains available.'
         );
       }
 
-      // Attempt native bidirectional WebSocket (/api/voice/live) when browser supports WebSocket & Gemini is configured
+      // Attempt native bidirectional WebSocket (/api/voice/live) when browser supports WebSocket and a voice provider is configured
       const connectedLive =
-        typeof WebSocket !== 'undefined' && this.serverGeminiAvailable
+        typeof WebSocket !== 'undefined' && this.serverVoiceProviderAvailable
           ? await this.connectLiveWebSocket(gen)
           : false;
 
@@ -534,8 +536,8 @@ export class AIVoiceService {
       }
 
       if (connectedLive) {
-        this.transport = 'gemini_live_ws';
-        this.callbacks.onTransportChange?.('gemini_live_ws');
+        this.transport = 'openai_realtime_ws';
+        this.callbacks.onTransportChange?.('openai_realtime_ws');
         this.setLifecycleState('CONNECTED');
         this.setStatus(this.isMicMuted ? 'idle' : 'listening');
         if (this.isMicMuted) {
@@ -544,7 +546,7 @@ export class AIVoiceService {
         return true;
       }
 
-      // Fallback Mode: Web Speech API + MediaRecorder + Gemini WAV TTS / Browser SpeechSynthesis
+      // Fallback Mode: Web Speech API + MediaRecorder + OpenAI WAV TTS / Browser SpeechSynthesis
       this.transport = 'fallback_http';
       this.callbacks.onTransportChange?.('fallback_http');
 
@@ -709,7 +711,7 @@ export class AIVoiceService {
         await ctx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
         if (this.isStaleSession(gen) || this.captureAudioContext !== ctx) return;
         const worklet = new AudioWorkletNode(ctx, 'ophireum-pcm-capture', {
-          processorOptions: { targetSampleRate: 16000 },
+          processorOptions: { targetSampleRate: 24000 },
         });
         worklet.port.onmessage = (ev: MessageEvent) => {
           if (this.isStaleSession(gen)) return;
@@ -724,7 +726,7 @@ export class AIVoiceService {
               JSON.stringify({
                 type: 'audio_chunk',
                 data: arrayBufferToBase64(msg.buffer as ArrayBuffer),
-                mimeType: 'audio/pcm;rate=16000',
+                mimeType: 'audio/pcm;rate=24000',
               })
             );
           }
@@ -740,7 +742,7 @@ export class AIVoiceService {
     // Legacy ScriptProcessorNode fallback for older browsers without AudioWorklet
     if (typeof ctx.createScriptProcessor === 'function') {
       const processor = ctx.createScriptProcessor(4096, 1, 1);
-      const ratio = ctx.sampleRate / 16000;
+      const ratio = ctx.sampleRate / 24000;
       processor.onaudioprocess = (ev) => {
         if (this.isMicMuted || !this.liveWsActive || !this.liveWs || this.liveWs.readyState !== WebSocket.OPEN) {
           return;
@@ -756,7 +758,7 @@ export class AIVoiceService {
           JSON.stringify({
             type: 'audio_chunk',
             data: arrayBufferToBase64(pcm.buffer),
-            mimeType: 'audio/pcm;rate=16000',
+            mimeType: 'audio/pcm;rate=24000',
           })
         );
       };
@@ -766,7 +768,28 @@ export class AIVoiceService {
     }
   }
 
-  private connectLiveWebSocket(gen: number): Promise<boolean> {
+  private async connectLiveWebSocket(gen: number): Promise<boolean> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.sessionToken) headers['X-Session-Token'] = this.sessionToken;
+    let voiceLease = this.voiceLease;
+    this.voiceLease = undefined;
+    if (!voiceLease) {
+      try {
+        const response = await fetch(apiUrl('/api/voice/session'), {
+          method: 'POST', headers,
+          body: JSON.stringify({ language: this.language, sessionId: this.sessionId }),
+          signal: AbortSignal.timeout(5500),
+        });
+        if (!response.ok || this.isStaleSession(gen)) return false;
+        const data = await response.json();
+        if (this.isStaleSession(gen)) return false;
+        voiceLease = data.voiceLease;
+      } catch {
+        return false;
+      }
+    }
+    if (!voiceLease) return false;
+
     return new Promise((resolve) => {
       if (this.isStaleSession(gen)) {
         resolve(false);
@@ -796,6 +819,7 @@ export class AIVoiceService {
           ws.send(
             JSON.stringify({
               type: 'start',
+              voiceLease,
               sessionId: this.sessionId,
               sessionToken: this.sessionToken || undefined,
               language: this.language,
@@ -811,7 +835,7 @@ export class AIVoiceService {
               if (msg.sessionId) this.sessionId = msg.sessionId;
               if (msg.sessionToken) this.sessionToken = msg.sessionToken;
               this.callbacks.onSessionId?.(this.sessionId, this.sessionToken || undefined);
-              this.liveWsActive = Boolean(msg.geminiLiveActive);
+              this.liveWsActive = Boolean(msg.realtimeActive ?? msg.geminiLiveActive);
               if (msg.degradedNotice) {
                 this.callbacks.onDegradedNotice?.(msg.degradedNotice);
               }
@@ -822,6 +846,8 @@ export class AIVoiceService {
               }
               return;
             }
+
+            if (msg.type === 'thinking') this.setStatus('thinking');
 
             if (msg.type === 'audio_output' && msg.data && !this.isSpeakerMuted) {
               this.setStatus('speaking');
@@ -920,8 +946,8 @@ export class AIVoiceService {
         if (this.isStaleSession(gen)) return;
         if (reconnected) {
           this.wsReconnectAttempts = 0;
-          this.transport = 'gemini_live_ws';
-          this.callbacks.onTransportChange?.('gemini_live_ws');
+          this.transport = 'openai_realtime_ws';
+          this.callbacks.onTransportChange?.('openai_realtime_ws');
           this.setLifecycleState('CONNECTED');
           if (this.isMicMuted) {
             this.setStatus('idle');
@@ -1251,9 +1277,8 @@ export class AIVoiceService {
           this.sessionToken = data.sessionToken;
           this.callbacks.onSessionId?.(this.sessionId, this.sessionToken);
         }
-        if (typeof data.serverGeminiAvailable === 'boolean') {
-          this.serverGeminiAvailable = data.serverGeminiAvailable;
-        }
+        const available = data.serverVoiceProviderAvailable ?? data.serverGeminiAvailable;
+        if (typeof available === 'boolean') this.serverVoiceProviderAvailable = available;
         const replyText =
           data.replyText ||
           "I've analyzed your project parameters. How else can we tailor our services for you?";
@@ -1329,7 +1354,7 @@ export class AIVoiceService {
       }
     };
 
-    if (this.serverGeminiAvailable && typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+    if (this.serverVoiceProviderAvailable && typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       try {
         this.speakAbortController = new AbortController();
         const res = await fetch(apiUrl('/api/voice/speak'), {

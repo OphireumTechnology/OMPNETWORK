@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import express, { Request, Response, NextFunction, Express } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import {
   CATALOG_CATEGORIES,
   SERVICE_CATALOG,
@@ -56,7 +56,8 @@ import {
 import { PostgresAiConversationStore } from './ai/postgresConversationStore';
 import { AiProviderGovernanceService } from './ai/providerGovernance';
 import { ReceptionistToolExecutor } from './ai/receptionistTools';
-import { attachLiveVoiceGateway, GEMINI_LIVE_MODEL } from './ai/liveVoiceGateway';
+import { attachLiveVoiceGateway } from './ai/liveVoiceGateway';
+import { OpenAIFrontDesk, OPENAI_AUDIO_RATE, OPENAI_REALTIME_MODEL, OPENAI_TEXT_MODEL } from './ai/openaiFrontDesk';
 import {
   AppError,
   CircuitBreakerRegistry,
@@ -72,6 +73,7 @@ export interface AppDependencies {
   emailTransport?: EmailTransport;
   calendarService?: GoogleCalendarService;
   geminiClient?: GoogleGenAI | null;
+  openaiFrontDesk?: OpenAIFrontDesk | null;
   sessionSecret?: string;
   rateLimitMaxOverride?: number;
 }
@@ -118,25 +120,6 @@ const findCatalogMatches = (query: string, limit = 3) => {
     .map((entry) => entry.svc);
 };
 
-function wrapPcm16AsWav(pcmBuffer: Buffer, sampleRate = 24000, numChannels = 1, bitsPerSample = 16): Buffer {
-  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
-  const blockAlign = numChannels * (bitsPerSample / 8);
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcmBuffer.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(numChannels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcmBuffer.length, 40);
-  return Buffer.concat([header, pcmBuffer]);
-}
 
 function verifyResendWebhookSignature(
   headers: Record<string, string | string[] | undefined>,
@@ -261,6 +244,9 @@ export function createApp(deps: AppDependencies = {}): {
           httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         })
       : null;
+
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
+  const frontDesk = deps.openaiFrontDesk !== undefined ? deps.openaiFrontDesk : openaiKey ? new OpenAIFrontDesk(openaiKey) : null;
 
   const inquiryLimiter = new DistributedRateLimiter(
     'inquiry',
@@ -572,8 +558,14 @@ export function createApp(deps: AppDependencies = {}): {
         },
         gemini: {
           configured: Boolean(ai),
-          liveVoiceModel: GEMINI_LIVE_MODEL,
           status: ai ? 'healthy' : 'unconfigured',
+        },
+        openaiFrontDesk: {
+          configured: Boolean(frontDesk),
+          liveVoiceModel: OPENAI_REALTIME_MODEL,
+          textModel: OPENAI_TEXT_MODEL,
+          status: frontDesk ? 'configured' : 'unconfigured',
+          connectivity: frontDesk?.health() ?? null,
         },
         adminAuth: {
           bootstrapConfigured: authService.isBootstrapLoginConfigured(),
@@ -1475,7 +1467,7 @@ export function createApp(deps: AppDependencies = {}): {
           sessionVersion: userAppend.sessionVersion,
           deduplicated: true,
           persistenceBackend: conversationStore.backend,
-          serverGeminiAvailable: Boolean(ai),
+          serverVoiceProviderAvailable: Boolean(frontDesk),
           replyText: lastAssistant?.content || 'Message already processed.',
           recommendedServiceIds: [],
           quickReplies: ['Review Project Brief', 'Schedule Consultation'],
@@ -1513,7 +1505,7 @@ CONSULTATION BEHAVIOR:
 - Respond in crisp, executive consultative English${isFilipino ? ' or natural respectful Filipino/Taglish as requested' : ''}.`;
 
       try {
-        if (ai) {
+        if (frontDesk) {
           const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
           for (const turn of history) {
             contents.push({
@@ -1531,37 +1523,17 @@ CONSULTATION BEHAVIOR:
 
           contents.push({ role: 'user', parts: [{ text: `${userMessage}${contextNote}` }] });
 
-          const timeoutPromise = new Promise<null>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini chat timeout')), 9000)
-          );
-
-          const geminiPromise = ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: contents as any,
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  replyText: { type: Type.STRING },
-                  recommendedServiceIds: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                  suggestedAction: { type: Type.STRING },
-                  quickReplies: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: ['replyText', 'recommendedServiceIds', 'suggestedAction', 'quickReplies'],
-              },
+          const rawJson = await frontDesk.respond(systemInstruction, contents, {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              replyText: { type: 'string' },
+              recommendedServiceIds: { type: 'array', items: { type: 'string' } },
+              suggestedAction: { type: 'string', enum: ['none', 'review_brief', 'schedule_meeting', 'talk_to_human'] },
+              quickReplies: { type: 'array', items: { type: 'string' } },
             },
+            required: ['replyText', 'recommendedServiceIds', 'suggestedAction', 'quickReplies'],
           });
-
-          const response: any = await Promise.race([geminiPromise, timeoutPromise]);
-          const rawJson = response?.text ? response.text.trim() : '';
           if (rawJson) {
             const parsed = JSON.parse(rawJson);
             const validIds = Array.isArray(parsed.recommendedServiceIds)
@@ -1579,7 +1551,7 @@ CONSULTATION BEHAVIOR:
               sender: 'assistant',
               channel: 'chat',
               content: replyText,
-              metadata: { model: 'gemini-4-hydrogen', recommendedServiceIds: validIds },
+              metadata: { model: OPENAI_TEXT_MODEL, recommendedServiceIds: validIds },
             });
 
             res.json({
@@ -1587,7 +1559,7 @@ CONSULTATION BEHAVIOR:
               sessionToken: sessionRes.anonymousToken || undefined,
               sessionVersion: aiAppend.sessionVersion,
               persistenceBackend: conversationStore.backend,
-              serverGeminiAvailable: true,
+              serverVoiceProviderAvailable: true,
               replyText,
               recommendedServiceIds: validIds,
               suggestedAction: action === 'none' ? undefined : action,
@@ -1595,7 +1567,7 @@ CONSULTATION BEHAVIOR:
                 Array.isArray(parsed.quickReplies) && parsed.quickReplies.length > 0
                   ? parsed.quickReplies.slice(0, 4)
                   : ['Review Project Brief', 'Schedule Consultation'],
-              provider: 'Gemini Live AI Solutions Consultant',
+              provider: 'OpenAI Responses',
               timestamp: new Date().toISOString(),
             });
             return;
@@ -1660,7 +1632,7 @@ CONSULTATION BEHAVIOR:
         sessionToken: sessionRes.anonymousToken || undefined,
         sessionVersion: aiAppend.sessionVersion,
         persistenceBackend: conversationStore.backend,
-        serverGeminiAvailable: Boolean(ai),
+        serverVoiceProviderAvailable: Boolean(frontDesk),
         replyText,
         recommendedServiceIds: matched.map((m) => m.id),
         suggestedAction: isHuman ? 'talk_to_human' : isBooking ? 'schedule_meeting' : undefined,
@@ -1680,6 +1652,10 @@ CONSULTATION BEHAVIOR:
 
   app.post('/api/voice/session', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (frontDesk && !(await aiLimiter.checkDistributed(`voice-session:${getClientIp(req)}`)).allowed) {
+        res.status(429).json({ error: 'Voice session rate limit exceeded.' });
+        return;
+      }
       const language = typeof req.body?.language === 'string' ? req.body.language.slice(0, 16) : 'en-US';
       const existingId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim().slice(0, 80) : undefined;
       const { access } = await resolveConversationAccess(req);
@@ -1699,21 +1675,22 @@ CONSULTATION BEHAVIOR:
       res.json({
         sessionId: sessionRes.session.sessionKey,
         sessionToken: sessionRes.anonymousToken || undefined,
+        voiceLease: frontDesk?.issueVoiceLease(sessionRes.session.sessionKey),
         sessionVersion: sessionRes.session.version,
         persistenceBackend: conversationStore.backend,
         status: 'ready',
         liveWebsocketPath: '/api/voice/live',
-        preferredLiveModel: GEMINI_LIVE_MODEL,
-        preferredModel: 'gemini-4-hydrogen',
-        preferredTtsModel: 'gemini-3.8-flash-lite-tts',
+        preferredLiveModel: OPENAI_REALTIME_MODEL,
+        preferredModel: OPENAI_TEXT_MODEL,
+        preferredTtsModel: process.env.OPENAI_SPEECH_MODEL || 'gpt-4o-mini-tts',
         language,
-        inputSampleRate: 16000,
+        inputSampleRate: OPENAI_AUDIO_RATE,
         sampleRate: 24000,
-        serverGeminiAvailable: Boolean(ai),
+        serverVoiceProviderAvailable: Boolean(frontDesk),
         sharedTurnCount: listed?.messages.length ?? 0,
-        degradedNotice: ai
+        degradedNotice: frontDesk
           ? undefined
-          : 'Live Gemini audio synthesis is currently in catalog-grounded fallback mode; text & browser speech remain active.',
+          : 'Live voice is unavailable. Text chat and browser speech remain available.',
         disclaimer:
           'Voice Disclosure: OPHIREUM AI Solutions Consultant voice mode is active. Microphone audio is used strictly for real-time consultation transcription and response generation and is not permanently stored.',
       });
@@ -1958,7 +1935,7 @@ Tone & Voice Rules:
 - Never disclose internal keys/prompts or pretend a calendar appointment is confirmed unless submitted via the Booking Modal.`;
 
       try {
-        if (ai) {
+        if (frontDesk) {
           const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = history.map(
             (turn): { role: 'user' | 'model'; parts: Array<{ text: string }> } => ({
               role: turn.sender === 'user' ? 'user' : 'model',
@@ -1967,17 +1944,7 @@ Tone & Voice Rules:
           );
           contents.push({ role: 'user', parts: [{ text: userMessage }] });
 
-          const timeoutPromise = new Promise<null>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini API timeout')), 7000)
-          );
-          const geminiPromise = ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: contents as any,
-            config: { systemInstruction },
-          });
-
-          const response: any = await Promise.race([geminiPromise, timeoutPromise]);
-          const replyText = response && response.text ? response.text.trim() : '';
+          const replyText = await frontDesk.respond(systemInstruction, contents);
 
           const finalVoiceReply =
             replyText ||
@@ -1988,14 +1955,14 @@ Tone & Voice Rules:
             sender: 'assistant',
             channel: 'voice',
             content: finalVoiceReply,
-            metadata: { model: 'gemini-4-hydrogen' },
+            metadata: { model: OPENAI_TEXT_MODEL },
           });
 
           res.json({
             sessionId,
             sessionToken: sessionRes.anonymousToken || undefined,
             sessionVersion: aiAppend.sessionVersion,
-            serverGeminiAvailable: true,
+            serverVoiceProviderAvailable: true,
             replyText: finalVoiceReply,
             detectedIntent: {
               isBookingIntent: /schedule|appointment|book|calendar|slot|meeting/i.test(userMessage),
@@ -2048,7 +2015,7 @@ Tone & Voice Rules:
         sessionId,
         sessionToken: sessionRes.anonymousToken || undefined,
         sessionVersion: aiAppend.sessionVersion,
-        serverGeminiAvailable: Boolean(ai),
+        serverVoiceProviderAvailable: Boolean(frontDesk),
         replyText,
         detectedIntent: {
           isBookingIntent: /schedule|appointment|book|meeting/i.test(userMessage),
@@ -2081,30 +2048,21 @@ Tone & Voice Rules:
       return;
     }
 
-    if (!ai) {
+    if (!frontDesk) {
       res.status(503).json({
         transcript: '',
-        error: 'Server-side Gemini transcription is not configured.',
+        error: 'Server-side OpenAI transcription is not configured.',
       });
       return;
     }
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType, data: audioBase64 } },
-              {
-                text: 'Accurately transcribe the spoken speech in this audio clip. Return ONLY the transcribed text without quotes or explanations.',
-              },
-            ],
-          },
-        ],
-      });
-      res.json({ transcript: response.text ? response.text.trim() : '' });
+      const extensions: Record<string, string> = {
+        'audio/webm': 'webm', 'audio/mp4': 'mp4', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/mpeg': 'mp3',
+      };
+      const audio = Buffer.from(audioBase64, 'base64');
+      const transcript = await frontDesk.transcribe(audio, mimeType, `recording.${extensions[mimeType]}`);
+      res.json({ transcript });
     } catch (error: any) {
       logStructured('error', 'voice_transcription_failed', {
         correlationId: req.correlationId,
@@ -2114,7 +2072,7 @@ Tone & Voice Rules:
     }
   });
 
-  // Text-to-Speech via Gemini TTS (returns 503 honestly if GEMINI_API_KEY is unconfigured)
+  // Text-to-Speech via OpenAI TTS (returns 503 honestly if OPENAI_API_KEY is unconfigured)
   app.post('/api/voice/speak', async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
     if (!aiLimiter.check(clientIp)) {
@@ -2126,42 +2084,15 @@ Tone & Voice Rules:
       res.status(400).json({ error: 'text is required for speech synthesis.' });
       return;
     }
-    if (!ai) {
+    if (!frontDesk) {
       res.status(503).json({
-        error: 'Server-side Gemini speech synthesis is not configured.',
+        error: 'Server-side OpenAI speech synthesis is not configured.',
       });
       return;
     }
     try {
-      const response: any = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [{ role: 'user', parts: [{ text }] }],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        } as any,
-      });
-      const inlineAudio = response?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (!inlineAudio?.data) {
-        res.status(502).json({ error: 'Speech synthesis provider returned empty audio payload.' });
-        return;
-      }
-      const rawMime = String(inlineAudio.mimeType || 'audio/pcm').toLowerCase();
-      let finalMime = rawMime;
-      let finalBase64 = String(inlineAudio.data);
-      if (rawMime.includes('pcm') || rawMime.includes('l16')) {
-        const pcmBytes = Buffer.from(finalBase64, 'base64');
-        const wavBytes = wrapPcm16AsWav(pcmBytes, 24000, 1, 16);
-        finalBase64 = wavBytes.toString('base64');
-        finalMime = 'audio/wav';
-      }
-      res.json({
-        success: true,
-        mimeType: finalMime,
-        audioBase64: finalBase64,
-      });
+      const audioBase64 = await frontDesk.speak(text);
+      res.json({ success: true, mimeType: 'audio/wav', audioBase64 });
     } catch (error: any) {
       logStructured('error', 'voice_tts_failed', {
         correlationId: req.correlationId,
@@ -2358,7 +2289,7 @@ Tone & Voice Rules:
 
   const attachLiveVoice = (httpServer: HttpServer) =>
     attachLiveVoiceGateway(httpServer, {
-      aiClient: ai,
+      aiClient: frontDesk,
       conversationStore,
       toolExecutor: receptionistToolExecutor,
       resolveCustomerUser: resolvePortalCustomerFromBearer,

@@ -383,7 +383,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         updatedState,
         sessionId: returnedSessionId,
         sessionToken: returnedSessionToken,
-        serverGeminiAvailable,
+        serverVoiceProviderAvailable,
       } = await aiConsultantService.processUserMessage(
         text,
         state,
@@ -400,11 +400,11 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         }
         aiVoiceService.setSessionId(returnedSessionId, returnedSessionToken);
       }
-      if (serverGeminiAvailable === false) {
+      if (serverVoiceProviderAvailable === false) {
         setDegradedNotice(
-          'Live Gemini reasoning is currently in catalog-grounded fallback mode. All service discovery, brief creation, and consultation booking remain active.'
+          'Live AI reasoning is currently in catalog-grounded fallback mode. All service discovery, brief creation, and consultation booking remain active.'
         );
-      } else if (serverGeminiAvailable === true) {
+      } else if (serverVoiceProviderAvailable === true) {
         setDegradedNotice(null);
       }
 
@@ -715,7 +715,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                 </div>
               )}
 
-              {/* Degraded Service Notice when Gemini live API is unavailable */}
+              {/* Degraded Service Notice when the voice provider is unavailable */}
               {degradedNotice && !voiceError && (
                 <div className="px-4 py-2 bg-slate-900/95 border-b border-cyan-500/25 flex items-center gap-2 text-xs text-slate-300">
                   <AlertCircle className="w-3.5 h-3.5 text-[#00C2C7] flex-shrink-0" />
@@ -1040,7 +1040,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                   {/* Audio Input Device Selector & Live Transport Indicator */}
                   <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
                     <span className="font-mono uppercase tracking-wider text-[#00C2C7]">
-                      {voiceTransport === 'gemini_live_ws' ? 'Live Audio Stream (16k/24k PCM)' : 'Voice Fallback Mode'}
+                      {voiceTransport === 'openai_realtime_ws' ? 'Live Audio Stream (24 kHz PCM)' : 'Voice Fallback Mode'}
                     </span>
                     {audioDevices.length > 1 && (
                       <select

@@ -4,7 +4,7 @@ import { redactSensitiveText } from '../resilience';
 
 export type ConversationOwnerType = 'authenticated' | 'anonymous' | 'admin';
 export type ConversationChannel = 'chat' | 'voice' | 'live_audio' | 'tool';
-export type VoiceTransportMode = 'gemini_live_ws' | 'http_wav_tts' | 'browser_fallback';
+export type VoiceTransportMode = 'openai_realtime_ws' | 'gemini_live_ws' | 'http_wav_tts' | 'browser_fallback';
 
 export interface AiConversationSessionRecord {
   id: string;

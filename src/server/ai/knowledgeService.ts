@@ -785,6 +785,7 @@ export class CentralKnowledgeService {
           category?: KnowledgeDocumentRecord['category'];
           sourceRef?: string;
           minScore?: number;
+          keywordOnly?: boolean;
         },
     maybeOptions?: {
       limit?: number;
@@ -795,6 +796,7 @@ export class CentralKnowledgeService {
       category?: KnowledgeDocumentRecord['category'];
       sourceRef?: string;
       minScore?: number;
+      keywordOnly?: boolean;
     }
   ): Promise<KnowledgeSearchHit[]> {
     const query = typeof queryOrOpts === 'string' ? queryOrOpts : queryOrOpts.query;
@@ -829,21 +831,24 @@ export class CentralKnowledgeService {
 
     if (authorizedChunks.length === 0) return [];
 
-    const { vector: qEmbedding, provider } = await this.embedText(query);
+    const { vector: qEmbedding, provider } = options?.keywordOnly
+      ? { vector: null, provider: 'keyword_only' as const }
+      : await this.embedText(query);
     const retrievalMode: RetrievalMode =
-      provider === 'gemini' ? 'LIVE_SEMANTIC_RETRIEVAL' : 'LOCAL_DEVELOPMENT_FALLBACK';
+      provider === 'gemini' ? 'LIVE_SEMANTIC_RETRIEVAL'
+        : provider === 'keyword_only' ? 'DEGRADED_KEYWORD_RETRIEVAL' : 'LOCAL_DEVELOPMENT_FALLBACK';
     const qTokens = new Set(tokenize(query));
 
     const scored = authorizedChunks.map((chunk) => {
       const doc = this.documents.find((d) => d.id === chunk.documentId)!;
-      const vecScore = cosineSimilarity(qEmbedding, chunk.embedding);
+      const vecScore = qEmbedding ? cosineSimilarity(qEmbedding, chunk.embedding) : 0;
       const chunkTokens = tokenize(chunk.content + ' ' + chunk.documentTitle);
       let lexicalHits = 0;
       for (const tok of qTokens) {
         if (chunkTokens.includes(tok)) lexicalHits += 1;
       }
       const lexicalScore = qTokens.size > 0 ? lexicalHits / qTokens.size : 0;
-      const combinedScore = Number((vecScore * 0.55 + lexicalScore * 0.45).toFixed(4));
+      const combinedScore = Number((qEmbedding ? vecScore * 0.55 + lexicalScore * 0.45 : lexicalScore).toFixed(4));
       const { sanitized } = sanitizeKnowledgeText(chunk.content);
       return {
         chunkId: chunk.id,

@@ -17,6 +17,7 @@ const MIGRATION_FILES = [
   '005_ai_conversation_persistence.sql',
   '006_enterprise_reliability_and_ai_memory.sql',
   '007_native_postgresql_runtime_support.sql',
+  '008_openai_realtime_voice_transport.sql',
 ];
 
 async function bootstrapSupabaseFixtures(pg: PGlite) {
@@ -432,11 +433,17 @@ describe('Real PostgreSQL 16 Migration Chain (000–007), RLS, Storage, Atomic R
     assert.equal(m2.rows[0].sequence_number, 2);
     assert.equal(m2.rows[0].session_version, 3);
 
-    // 2. Zero raw audio persistence CHECK constraints enforced at DB level
+    await pg.query(
+      `INSERT INTO public.ai_voice_sessions (conversation_session_id, transport, raw_audio_persisted)
+       VALUES ($1, 'gemini_live_ws', false), ($1, 'openai_realtime_ws', false)`,
+      [idA]
+    );
+
+    // Voice transport changes preserve the raw audio prohibition.
     await assert.rejects(
       pg.query(
         `INSERT INTO public.ai_voice_sessions (conversation_session_id, transport, raw_audio_persisted)
-         VALUES ($1, 'gemini_live_ws', true)`,
+         VALUES ($1, 'openai_realtime_ws', true)`,
         [idA]
       ),
       /check constraint/i

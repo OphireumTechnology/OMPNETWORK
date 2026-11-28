@@ -154,7 +154,7 @@ export const aiConsultantService = {
     updatedState: ConsultationState;
     sessionId?: string;
     sessionToken?: string;
-    serverGeminiAvailable?: boolean;
+    serverVoiceProviderAvailable?: boolean;
   }> {
     const trimmed = userMessage.trim();
     const updatedState: ConsultationState = {
@@ -252,8 +252,7 @@ export const aiConsultantService = {
           updatedState,
           sessionId: typeof data.sessionId === 'string' ? data.sessionId : sessionId,
           sessionToken: typeof data.sessionToken === 'string' ? data.sessionToken : sessionToken,
-          serverGeminiAvailable:
-            typeof data.serverGeminiAvailable === 'boolean' ? data.serverGeminiAvailable : undefined,
+          serverVoiceProviderAvailable: data.serverVoiceProviderAvailable ?? data.serverGeminiAvailable,
         };
       }
     } catch (err) {

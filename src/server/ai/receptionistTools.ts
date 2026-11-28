@@ -335,6 +335,7 @@ export class ReceptionistToolExecutor {
     const category = sanitizePlainText(args.category, 50) || undefined;
     const hits = await this.deps.knowledgeService.search(query, {
       limit: 4,
+      keywordOnly: true,
       tenantScope: ctx.authenticatedUserId || 'public',
       actorRole: ctx.actorRole === 'customer' ? 'customer' : 'public',
       includeInternal: false,

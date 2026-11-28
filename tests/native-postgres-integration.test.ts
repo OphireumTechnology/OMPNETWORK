@@ -582,7 +582,7 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
       assert.ok(typeof verBody.buildTimestamp === 'string' && verBody.buildTimestamp.length > 0);
       assert.ok(typeof verBody.deploymentEnvironment === 'string');
       assert.equal(verBody.databaseAdapter, 'postgres');
-      assert.match(verBody.migrationCompatibilityStatus || '', /^compatible_migrations_000_to_007/);
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_008');
       const serialized = JSON.stringify(verBody);
       assert.ok(!/DATABASE_URL|SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY/i.test(serialized));
     } finally {

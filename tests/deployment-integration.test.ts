@@ -383,7 +383,7 @@ test('Deployment configuration & frontend secret isolation checks pass', () => {
   assert.ok(!deployWorkflow.includes('--legacy-peer-deps'));
 
   const railwayConfig = JSON.parse(fs.readFileSync(path.resolve('railway.json'), 'utf8'));
-  assert.equal(railwayConfig.deploy.healthcheckPath, '/api/health');
+  assert.equal(railwayConfig.deploy.healthcheckPath, '/api/ready');
 
   // Verify no client files reference privileged server secrets
   const forbiddenNames = [
