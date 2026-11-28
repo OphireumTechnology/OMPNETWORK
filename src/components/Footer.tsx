@@ -175,10 +175,6 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenPortal }) => {
                 </button>
               </li>
             </ul>
-
-            <div className="pt-2 text-[11px] text-slate-500 font-mono">
-              Graphite #111827 · Cyan #00C2C7 · Gold #D4AF37
-            </div>
           </div>
 
         </div>
