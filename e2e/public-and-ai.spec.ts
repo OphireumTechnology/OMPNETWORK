@@ -77,10 +77,32 @@ async function writeFailureDiagnostics(
   testInfo: TestInfo,
   before: TapDiagnosticSnapshot
 ): Promise<void> {
-  const after = await captureTapDiagnostic(page);
   await fs.writeFile(testInfo.outputPath('viewport-before-tap.json'), JSON.stringify(before, null, 2), 'utf8');
-  await fs.writeFile(testInfo.outputPath('viewport-after-failed-tap.json'), JSON.stringify(after, null, 2), 'utf8');
-  await page.screenshot({ path: testInfo.outputPath('failed-tap.png'), fullPage: false });
+  if (page.isClosed()) {
+    await fs.writeFile(
+      testInfo.outputPath('viewport-after-failed-tap.json'),
+      JSON.stringify({ pageClosed: true }, null, 2),
+      'utf8'
+    );
+    return;
+  }
+  try {
+    const after = await captureTapDiagnostic(page);
+    await fs.writeFile(testInfo.outputPath('viewport-after-failed-tap.json'), JSON.stringify(after, null, 2), 'utf8');
+  } catch (diagErr) {
+    await fs.writeFile(
+      testInfo.outputPath('viewport-after-failed-tap.json'),
+      JSON.stringify({ diagnosticCaptureError: String(diagErr) }, null, 2),
+      'utf8'
+    );
+  }
+  try {
+    if (!page.isClosed()) {
+      await page.screenshot({ path: testInfo.outputPath('failed-tap.png'), fullPage: false });
+    }
+  } catch {
+    // Do not mask the primary assertion or timeout failure
+  }
 }
 
 test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & AI Voice/Chat', () => {
@@ -160,10 +182,6 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
     // test-only fixture cleanly (strictly isolated to E2E tests, never in production code).
     if (browserName === 'webkit') {
       await page.addInitScript(() => {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        const retainedContexts: Array<{ ctx: AudioContext; osc: OscillatorNode }> = [];
         const trackedAudioTracks: Array<{ enabled: boolean; readyState: string }> = [];
 
         (window as unknown as Record<string, unknown>).__ophireumWebkitVoiceFixture = {
@@ -176,70 +194,38 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
           getTrackCount: () => trackedAudioTracks.length,
         };
 
+        // Deterministic controlled MediaStream test double with genuine mutable live audio track state.
+        // Avoids spawning extra WebAudio/GStreamer MediaStreamDestination pipelines in headless Linux WebKit
+        // without ALSA/PulseAudio sinks, while exercising the full production voice lifecycle & track controls.
         const createControlledStream = (): MediaStream => {
           const fixture = (window as unknown as Record<string, { getUserMediaCalls: number }>)
             .__ophireumWebkitVoiceFixture;
           fixture.getUserMediaCalls += 1;
 
-          if (AudioCtx) {
-            try {
-              const ctx = new AudioCtx();
-              const osc = ctx.createOscillator();
-              const dest = ctx.createMediaStreamDestination();
-              osc.frequency.value = 440;
-              osc.connect(dest);
-              osc.start();
-              const stream = dest.stream;
-              const audioTracks = stream.getAudioTracks();
-              if (audioTracks.length > 0 && audioTracks[0].readyState === 'live') {
-                const track = audioTracks[0];
-                const entry = { ctx, osc };
-                retainedContexts.push(entry);
-                trackedAudioTracks.push(track);
-                const origStop = track.stop.bind(track);
-                track.stop = () => {
-                  origStop();
-                  try {
-                    osc.stop();
-                  } catch {
-                    // ignore
-                  }
-                  try {
-                    void ctx.close();
-                  } catch {
-                    // ignore
-                  }
-                  const idx = retainedContexts.indexOf(entry);
-                  if (idx >= 0) retainedContexts.splice(idx, 1);
-                };
-                return stream;
-              }
-              try {
-                osc.stop();
-                void ctx.close();
-              } catch {
-                // ignore
-              }
-            } catch {
-              // Headless WebKit on Linux without an audio backend may fail Web Audio destination creation
-            }
-          }
-
-          // Fallback controlled MediaStream-compatible test double with a genuine mutable live audio track
+          const listeners = new Map<string, Set<() => void>>();
           const track = {
-            id: `webkit-test-track-${Date.now()}`,
+            id: `webkit-test-track-${Date.now()}-${fixture.getUserMediaCalls}`,
             kind: 'audio',
             label: 'WebKit Test Microphone',
             enabled: true,
             muted: false,
             readyState: 'live' as 'live' | 'ended',
             stop() {
+              if (this.readyState === 'ended') return;
               this.readyState = 'ended';
               this.enabled = false;
             },
-            addEventListener() {},
-            removeEventListener() {},
-            dispatchEvent() {
+            addEventListener(type: string, cb: () => void) {
+              const bucket = listeners.get(type) ?? new Set<() => void>();
+              bucket.add(cb);
+              listeners.set(type, bucket);
+            },
+            removeEventListener(type: string, cb: () => void) {
+              listeners.get(type)?.delete(cb);
+            },
+            dispatchEvent(ev: { type?: string }) {
+              const type = ev?.type || '';
+              listeners.get(type)?.forEach((cb) => cb());
               return true;
             },
             clone() {
@@ -259,7 +245,7 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
           trackedAudioTracks.push(track);
 
           const controlledStream = {
-            id: `webkit-test-stream-${Date.now()}`,
+            id: `webkit-test-stream-${Date.now()}-${fixture.getUserMediaCalls}`,
             active: true,
             getTracks: () => [track],
             getAudioTracks: () => [track],
@@ -391,13 +377,21 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
 
     const observedLifecycles: string[] = [];
     const recordLifecycle = async (label: string) => {
-      const state = await page.evaluate(() => {
-        const el = document.querySelector<HTMLElement>('[data-testid="voice-active-controls"]');
-        return el
-          ? `${el.getAttribute('data-voice-status') || ''}/${el.getAttribute('data-voice-lifecycle') || ''}`
-          : 'inactive';
-      });
-      observedLifecycles.push(`${label}:${state}`);
+      if (page.isClosed()) {
+        observedLifecycles.push(`${label}:page-closed`);
+        return;
+      }
+      try {
+        const state = await page.evaluate(() => {
+          const el = document.querySelector<HTMLElement>('[data-testid="voice-active-controls"]');
+          return el
+            ? `${el.getAttribute('data-voice-status') || ''}/${el.getAttribute('data-voice-lifecycle') || ''}`
+            : 'inactive';
+        });
+        observedLifecycles.push(`${label}:${state}`);
+      } catch {
+        observedLifecycles.push(`${label}:eval-unavailable`);
+      }
     };
 
     try {
@@ -499,34 +493,45 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
       await expect(page.getByRole('button', { name: /Start Voice/i })).toBeVisible();
     } catch (err) {
       await recordLifecycle('on-failure');
-      const voiceDiag = await page.evaluate(() => {
-        const activeBar = document.querySelector<HTMLElement>('[data-testid="voice-active-controls"]');
-        const dialogEl = document.querySelector<HTMLElement>('[data-testid="ai-consultant-dialog"]');
-        return {
-          hasActiveControls: Boolean(activeBar),
-          voiceStatus: activeBar?.getAttribute('data-voice-status') || null,
-          voiceLifecycle: activeBar?.getAttribute('data-voice-lifecycle') || null,
-          micMuted: activeBar?.getAttribute('data-mic-muted') || null,
-          speakerMuted: activeBar?.getAttribute('data-speaker-muted') || null,
-          consentPanelVisible: Boolean(document.querySelector('[data-testid="voice-consent-confirm"]')),
-          dialogTextSnippet: (dialogEl?.innerText || '').slice(0, 600),
-        };
-      });
-      await fs.writeFile(
-        testInfo.outputPath('voice-failure-diagnostics.json'),
-        JSON.stringify(
-          {
-            project: testInfo.project.name,
-            browserName,
-            observedLifecycles,
-            voiceDiag,
-            sanitizedConsoleErrors,
-          },
-          null,
-          2
-        ),
-        'utf8'
-      );
+      let voiceDiag: Record<string, unknown> = { pageClosed: page.isClosed() };
+      if (!page.isClosed()) {
+        try {
+          voiceDiag = await page.evaluate(() => {
+            const activeBar = document.querySelector<HTMLElement>('[data-testid="voice-active-controls"]');
+            const dialogEl = document.querySelector<HTMLElement>('[data-testid="ai-consultant-dialog"]');
+            return {
+              hasActiveControls: Boolean(activeBar),
+              voiceStatus: activeBar?.getAttribute('data-voice-status') || null,
+              voiceLifecycle: activeBar?.getAttribute('data-voice-lifecycle') || null,
+              micMuted: activeBar?.getAttribute('data-mic-muted') || null,
+              speakerMuted: activeBar?.getAttribute('data-speaker-muted') || null,
+              consentPanelVisible: Boolean(document.querySelector('[data-testid="voice-consent-confirm"]')),
+              dialogTextSnippet: (dialogEl?.innerText || '').slice(0, 600),
+            };
+          });
+        } catch (diagErr) {
+          voiceDiag = { pageClosed: page.isClosed(), diagnosticCaptureError: String(diagErr) };
+        }
+      }
+      try {
+        await fs.writeFile(
+          testInfo.outputPath('voice-failure-diagnostics.json'),
+          JSON.stringify(
+            {
+              project: testInfo.project.name,
+              browserName,
+              observedLifecycles,
+              voiceDiag,
+              sanitizedConsoleErrors,
+            },
+            null,
+            2
+          ),
+          'utf8'
+        );
+      } catch {
+        // Never allow diagnostic file write to swallow the primary test error
+      }
       throw err;
     }
   });

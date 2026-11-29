@@ -40,6 +40,7 @@ export type VoiceLifecycleState =
   | 'RECONNECTING'
   | 'ENDING'
   | 'ENDED'
+  | 'CANCELLED'
   | 'ERROR';
 
 export type VoiceLanguage = 'en-US' | 'fil-PH';
@@ -153,6 +154,10 @@ export class AIVoiceService {
 
   public setCallbacks(callbacks: VoiceEventCallbacks) {
     this.callbacks = { ...this.callbacks, ...callbacks };
+  }
+
+  public clearCallbacks() {
+    this.callbacks = {};
   }
 
   public getSessionId(): string {
@@ -474,7 +479,7 @@ export class AIVoiceService {
             const source = captureCtx.createMediaStreamSource(stream);
             this.mediaStreamSource = source;
 
-            // Isolate optional waveform visualizer failures from essential PCM audio capture
+            // Isolate optional waveform visualizer failures from essential session operation
             try {
               this.analyser = captureCtx.createAnalyser();
               this.analyser.fftSize = 64;
@@ -482,26 +487,6 @@ export class AIVoiceService {
               this.startVolumeMonitoring(gen);
             } catch {
               this.analyser = null;
-            }
-
-            try {
-              await this.setupPcmCapturePipeline(source, gen);
-            } catch {
-              // Fallback HTTP voice capture & text consultation remain fully operational
-            }
-            if (this.isStaleSession(gen)) {
-              return false;
-            }
-          }
-
-          // Dedicated 24kHz AudioContext for gapless Gemini Live PCM output playback
-          try {
-            this.playbackAudioContext = new AudioContextClass({ sampleRate: 24000 });
-          } catch {
-            try {
-              this.playbackAudioContext = new AudioContextClass();
-            } catch {
-              this.playbackAudioContext = null;
             }
           }
         } catch {
@@ -572,6 +557,33 @@ export class AIVoiceService {
       } finally {
         if (sessionTimer) clearTimeout(sessionTimer);
         this.sessionAbortController = null;
+      }
+
+      // Only allocate 16kHz PCM capture worklet & 24kHz playback AudioContext when live Gemini WebSocket is enabled.
+      // Avoids unnecessary AudioWorklet timeouts & extra WebAudio pipelines in fallback mode (especially on WebKit/iPad).
+      if (typeof WebSocket !== 'undefined' && this.serverGeminiAvailable && !this.isStaleSession(gen)) {
+        if (this.mediaStreamSource && this.captureAudioContext && (this.captureAudioContext.state as string) !== 'closed') {
+          try {
+            await this.setupPcmCapturePipeline(this.mediaStreamSource, gen);
+          } catch {
+            // Fallback HTTP voice capture & text consultation remain fully operational
+          }
+          if (this.isStaleSession(gen)) {
+            return false;
+          }
+        }
+
+        if (AudioContextClass && !this.playbackAudioContext) {
+          try {
+            this.playbackAudioContext = new AudioContextClass({ sampleRate: 24000 });
+          } catch {
+            try {
+              this.playbackAudioContext = new AudioContextClass();
+            } catch {
+              this.playbackAudioContext = null;
+            }
+          }
+        }
       }
 
       // Attempt native bidirectional WebSocket (/api/voice/live) when browser supports WebSocket & Gemini is configured
@@ -1147,9 +1159,23 @@ export class AIVoiceService {
   }
 
   public stopSession() {
+    const hadActiveResources =
+      this.isStarting ||
+      this.status !== 'disconnected' ||
+      this.mediaStream !== null ||
+      this.liveWs !== null ||
+      this.captureAudioContext !== null ||
+      this.playbackAudioContext !== null ||
+      this.sessionAbortController !== null ||
+      this.wsReconnectTimer !== null ||
+      this.recognition !== null;
+
     this.sessionGeneration += 1;
     this.intentionalStop = true;
     this.isStarting = false;
+    if (!hadActiveResources && this.lifecycleState === 'IDLE') {
+      return;
+    }
     this.setLifecycleState('ENDING');
     this.cancelSpeech();
 
@@ -1480,8 +1506,20 @@ export class AIVoiceService {
                 this.speakWithBrowserSynthesis(cleanText, finishSpeaking, gen);
               }
             };
-            await audio.play();
-            return;
+            let playTimer: ReturnType<typeof setTimeout> | null = null;
+            try {
+              await Promise.race([
+                audio.play(),
+                new Promise<never>((_, reject) => {
+                  playTimer = setTimeout(() => reject(new Error('Audio playback start timeout')), 2000);
+                }),
+              ]);
+              return;
+            } catch {
+              this.cleanupCurrentAudio();
+            } finally {
+              if (playTimer) clearTimeout(playTimer);
+            }
           }
         }
       } catch (err: any) {
@@ -1704,17 +1742,34 @@ export class AIVoiceService {
   }
 
   private startVolumeMonitoring(gen: number) {
+    if (typeof requestAnimationFrame === 'undefined') return;
     const dataArray = new Uint8Array(this.analyser?.frequencyBinCount || 32);
+    let lastEmitAt = 0;
+    let lastEmittedVolume = -1;
+
+    const emitVolumeThrottled = (nextVolume: number, now: number) => {
+      const elapsed = now - lastEmitAt;
+      if (elapsed < 100 && !(nextVolume === 0 && lastEmittedVolume !== 0)) {
+        return;
+      }
+      if (Math.abs(nextVolume - lastEmittedVolume) < 2 && !(nextVolume === 0 && lastEmittedVolume !== 0)) {
+        return;
+      }
+      lastEmitAt = now;
+      lastEmittedVolume = nextVolume;
+      this.callbacks.onVolumeChange?.(nextVolume);
+    };
 
     const checkVolume = () => {
       if (this.isStaleSession(gen) || this.status === 'disconnected') return;
+      const now = Date.now();
 
       if (this.status === 'speaking') {
         const simulated = Math.min(
           100,
-          Math.floor(40 + Math.sin(Date.now() / 80) * 35 + Math.random() * 20)
+          Math.floor(40 + Math.sin(now / 80) * 35 + Math.random() * 20)
         );
-        this.callbacks.onVolumeChange?.(simulated);
+        emitVolumeThrottled(simulated, now);
       } else if (this.analyser && !this.isMicMuted) {
         this.analyser.getByteFrequencyData(dataArray);
         let sum = 0;
@@ -1726,9 +1781,9 @@ export class AIVoiceService {
         if (normalized > 18 && this.status === 'idle') {
           this.setStatus('listening');
         }
-        this.callbacks.onVolumeChange?.(normalized);
+        emitVolumeThrottled(normalized, now);
       } else {
-        this.callbacks.onVolumeChange?.(0);
+        emitVolumeThrottled(0, now);
       }
 
       this.animationFrameId = requestAnimationFrame(checkVolume);

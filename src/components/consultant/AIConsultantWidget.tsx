@@ -111,6 +111,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
     isMountedRef.current = true;
     aiVoiceService.setCallbacks({
       onStatusChange: (status) => {
+        if (!isMountedRef.current) return;
         setVoiceStatus(status);
         if (status === 'disconnected') {
           setLiveTranscript('');
@@ -119,9 +120,11 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         }
       },
       onLifecycleChange: (lifecycle) => {
+        if (!isMountedRef.current) return;
         setVoiceLifecycle(lifecycle);
       },
       onTranscript: (text, isFinal) => {
+        if (!isMountedRef.current) return;
         setLiveTranscript(text);
         if (isFinal && text.trim()) {
           const userMsgId = `voice-usr-${Date.now()}`;
@@ -138,6 +141,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         }
       },
       onAiResponse: (text, intent) => {
+        if (!isMountedRef.current) return;
         const aiMsgId = `voice-ai-${Date.now()}`;
         const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -168,9 +172,11 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         }
       },
       onVolumeChange: (vol) => {
+        if (!isMountedRef.current) return;
         setAudioVolume(vol);
       },
       onAppointmentBooked: (appointment) => {
+        if (!isMountedRef.current) return;
         setState((prev) => ({
           ...prev,
           currentStage: 'confirmed',
@@ -178,12 +184,15 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         }));
       },
       onBookingRequested: () => {
+        if (!isMountedRef.current) return;
         setIsBookingModalOpen(true);
       },
       onDegradedNotice: (notice) => {
+        if (!isMountedRef.current) return;
         setDegradedNotice(notice);
       },
       onTransportChange: (transport) => {
+        if (!isMountedRef.current) return;
         setVoiceTransport(transport);
       },
       onSessionId: (sid, tok) => {
@@ -191,13 +200,16 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         if (tok) sharedSessionTokenRef.current = tok;
       },
       onError: (err) => {
+        if (!isMountedRef.current) return;
         setVoiceError(err);
         if (voiceErrorTimerRef.current) {
           clearTimeout(voiceErrorTimerRef.current);
         }
         voiceErrorTimerRef.current = setTimeout(() => {
           voiceErrorTimerRef.current = null;
-          setVoiceError(null);
+          if (isMountedRef.current) {
+            setVoiceError(null);
+          }
         }, 7000);
       },
     });
@@ -208,6 +220,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
         clearTimeout(voiceErrorTimerRef.current);
         voiceErrorTimerRef.current = null;
       }
+      aiVoiceService.clearCallbacks();
       aiVoiceService.stopSession();
     };
   }, []);
@@ -250,9 +263,10 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
 
   // Handle Voice Toggle: User activation -> Voice Disclosure -> Explicit Consent -> Microphone Acquisition
   const handleToggleVoice = () => {
-    if (isVoiceActive) {
+    if (isVoiceActive || isVoiceStarting) {
       aiVoiceService.stopSession();
       setVoiceStatus('disconnected');
+      setVoiceLifecycle(aiVoiceService.getLifecycleState());
       setIsPushToTalkActive(false);
       setVoiceConsentPending(false);
       setIsVoiceStarting(false);
@@ -478,9 +492,10 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
   };
 
   const handleResetConversation = () => {
-    if (isVoiceActive) {
+    if (isVoiceActive || isVoiceStarting) {
       aiVoiceService.stopSession();
     }
+    setVoiceStatus('disconnected');
     setVoiceConsentPending(false);
     setIsVoiceStarting(false);
     try {
@@ -669,7 +684,10 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
 
               <button
                 onClick={() => {
-                  if (isVoiceActive) aiVoiceService.stopSession();
+                  if (isVoiceActive || isVoiceStarting) {
+                    aiVoiceService.stopSession();
+                    setVoiceStatus('disconnected');
+                  }
                   setVoiceConsentPending(false);
                   setIsVoiceStarting(false);
                   setIsOpen(false);
@@ -914,9 +932,9 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                   data-speaker-muted={String(isSpeakerMuted)}
                   className="px-4 py-3 bg-[#111827] border-t border-cyan-500/30 flex flex-col gap-2.5"
                 >
-                  {/* Status & Live Audio Waveform Strip */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
+                  {/* Row 1: Status & Live Audio Waveform Strip */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 shrink-0">
                       {voiceLifecycle === 'RECONNECTING' ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-amber-300">
                           <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
@@ -939,7 +957,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                         </span>
                       ) : voiceStatus === 'speaking' ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#00C2C7]">
-                          <Volume2 className="w-3.5 h-3.5 animate-bounce" />
+                          <Volume2 className="w-3.5 h-3.5" />
                           <span>SPEAKING</span>
                         </span>
                       ) : (
@@ -951,7 +969,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                     </div>
 
                     {/* Animated Waveform Visualization (16 Bars) */}
-                    <div className="flex items-center gap-1 h-6">
+                    <div className="flex items-center gap-1 h-5 shrink-0" aria-hidden="true">
                       {[...Array(16)].map((_, i) => {
                         const heightPercent = isVoiceActive
                           ? Math.max(15, Math.min(100, (audioVolume * (0.6 + Math.sin(i * 0.7) * 0.4))))
@@ -971,14 +989,16 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                         );
                       })}
                     </div>
+                  </div>
 
-                    {/* Voice Controls: Push-to-Talk fallback, Mic Mute, Speaker Mute, Interrupt, End */}
-                    <div className="flex items-center gap-1">
+                  {/* Row 2: Stable Non-Overflowing Voice Controls (core buttons stay anchored on right) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       {!aiVoiceService.supportsNativeSpeechRecognition() && (
                         <button
                           type="button"
                           onClick={handleTogglePushToTalk}
-                          className={`px-2 py-1 rounded-lg border text-[10px] font-mono flex items-center gap-1 cursor-pointer transition-colors ${
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-mono flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                             isPushToTalkActive
                               ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
                               : 'bg-slate-800 border-slate-700 text-slate-200 hover:text-white'
@@ -986,7 +1006,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                           aria-label={isPushToTalkActive ? 'Stop Recording Voice Clip' : 'Record Voice Clip'}
                           title="Record voice clip for server transcription"
                         >
-                          <Mic className="w-2.5 h-2.5" />
+                          <Mic className="w-2.5 h-2.5 shrink-0" />
                           <span>{isPushToTalkActive ? 'Stop Clip' : 'Record'}</span>
                         </button>
                       )}
@@ -995,22 +1015,24 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                         <button
                           type="button"
                           onClick={handleInterruptAi}
-                          className="px-2 py-1 rounded-lg bg-amber-950/80 hover:bg-amber-900 border border-amber-600/50 text-amber-300 text-[10px] font-mono flex items-center gap-1 cursor-pointer transition-colors"
+                          className="px-2 py-1 rounded-lg bg-amber-950/80 hover:bg-amber-900 border border-amber-600/50 text-amber-300 text-[10px] font-mono flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                           aria-label="Interrupt AI speaking"
                           title="Interrupt AI speaking"
                         >
-                          <Square className="w-2.5 h-2.5 fill-current" />
+                          <Square className="w-2.5 h-2.5 fill-current shrink-0" />
                           <span>Interrupt</span>
                         </button>
                       )}
+                    </div>
 
+                    <div className="flex items-center gap-1.5 ml-auto shrink-0">
                       <button
                         type="button"
                         data-testid="voice-mute-toggle"
                         onClick={handleToggleMic}
                         aria-label={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
                         aria-pressed={isMicMuted}
-                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                           isMicMuted
                             ? 'bg-rose-950/70 border-rose-500/50 text-rose-400 hover:bg-rose-900'
                             : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
@@ -1025,7 +1047,7 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                         onClick={handleToggleSpeaker}
                         aria-label={isSpeakerMuted ? 'Unmute Speaker Output' : 'Mute Speaker Output'}
                         aria-pressed={isSpeakerMuted}
-                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                           isSpeakerMuted
                             ? 'bg-rose-950/70 border-rose-500/50 text-rose-400 hover:bg-rose-900'
                             : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
@@ -1040,10 +1062,10 @@ export const AIConsultantWidget: React.FC<AIConsultantWidgetProps> = ({ external
                         data-testid="voice-end-button"
                         onClick={handleToggleVoice}
                         aria-label="End Voice Conversation"
-                        className="px-2.5 py-1 rounded-lg bg-rose-900/60 hover:bg-rose-800 border border-rose-700/60 text-white text-[11px] font-mono flex items-center gap-1 cursor-pointer transition-colors"
+                        className="px-2.5 py-1 rounded-lg bg-rose-900/60 hover:bg-rose-800 border border-rose-700/60 text-white text-[11px] font-mono flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                         title="End Voice Conversation"
                       >
-                        <PhoneOff className="w-3 h-3" />
+                        <PhoneOff className="w-3 h-3 shrink-0" />
                         <span className="hidden sm:inline">End Voice</span>
                       </button>
                     </div>

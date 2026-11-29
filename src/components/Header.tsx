@@ -5,7 +5,7 @@ import { BrandLogo } from './BrandLogo';
 import { navigateToAppPath } from '../portal/PortalRouter';
 import { CorporateInfoBar } from './navigation/CorporateInfoBar';
 import { MobileDrawerAction, MobileNavigationDrawer } from './navigation/MobileNavigationDrawer';
-import { NavigationDropdown } from './navigation/NavigationDropdown';
+import { DropdownOpenMode, NavigationDropdown } from './navigation/NavigationDropdown';
 import {
   isPrimaryNavItemActive,
   MAIN_WEBSITE_NAV,
@@ -19,16 +19,23 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, activeSection }) => {
-  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
+  const [dropdownState, setDropdownState] = useState<{ id: string | null; mode: DropdownOpenMode }>({
+    id: null,
+    mode: null,
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
 
+  const closeAllDropdowns = () => {
+    setDropdownState({ id: null, mode: null });
+  };
+
   // Close open dropdowns on route changes or viewport collapse below desktop breakpoint
   useEffect(() => {
-    const closeAllMenus = () => setOpenDropdownId(null);
+    const closeAllMenus = () => setDropdownState({ id: null, mode: null });
     const handleResize = () => {
       if (window.innerWidth < 1024) {
-        setOpenDropdownId(null);
+        setDropdownState({ id: null, mode: null });
       } else {
         setMobileMenuOpen(false);
       }
@@ -43,8 +50,22 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
     };
   }, []);
 
+  const handleDropdownChange = (itemId: string, nextOpen: boolean, mode?: 'hover' | 'pinned') => {
+    setDropdownState((current) => {
+      if (!nextOpen) {
+        return current.id === itemId ? { id: null, mode: null } : current;
+      }
+      const nextMode = mode ?? 'pinned';
+      // Never allow a passive sibling hover to dismiss an explicitly clicked/keyboard-pinned dropdown or mega-menu
+      if (nextMode === 'hover' && current.mode === 'pinned' && current.id && current.id !== itemId) {
+        return current;
+      }
+      return { id: itemId, mode: nextMode };
+    });
+  };
+
   const handleSelectDestination = (dest: NavigationDestination) => {
-    setOpenDropdownId(null);
+    closeAllDropdowns();
     setMobileMenuOpen(false);
     if (dest.targetType === 'route') {
       navigateToAppPath(dest.target);
@@ -59,7 +80,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
   ) => {
     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
       event.preventDefault();
-      setOpenDropdownId(null);
+      closeAllDropdowns();
       setMobileMenuOpen(false);
       onNavigate(sectionId);
     }
@@ -91,9 +112,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
         {/* Region 1: Responsive Corporate Information Bar */}
         <CorporateInfoBar variant="main" />
 
-        {/* Regions 2, 3, 4: Responsive CSS Grid (1-row compact <1024px, 2-row 1024px-1535px, 1-row 1536px+) */}
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+        {/* Regions 2, 3, 4: Zero-Overflow Content-Aware Grid (1-row compact <1024px, 2-row 1024px-1679px, 1-row 1680px+) */}
+        <div className="max-w-[1440px] min-[1600px]:max-w-[1760px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] min-[1680px]:grid-cols-[auto_1fr_auto] items-center gap-x-4 min-[1680px]:gap-x-5">
             {/* Region 2: Brand Identity */}
             <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
               <a
@@ -122,11 +143,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
               </a>
             </div>
 
-            {/* Region 3: Primary Navigation (Row 2 centered on 1024px-1535px; Row 1 centered on 1536px+) */}
+            {/* Region 3: Primary Navigation (Row 2 centered on 1024px-1679px; Row 1 centered on 1680px+) */}
             <nav
               aria-label="Primary navigation"
               data-testid="main-primary-nav"
-              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 min-[1680px]:gap-2.5 col-span-2 row-start-2 min-[1680px]:col-span-1 min-[1680px]:col-start-2 min-[1680px]:row-start-1 py-1.5 min-[1680px]:py-0 border-t border-slate-800/80 min-[1680px]:border-t-0 min-w-0"
             >
               {MAIN_WEBSITE_NAV.map((item) => {
                 if (item.kind === 'link' && item.target) {
@@ -157,8 +178,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
                   <NavigationDropdown
                     key={item.id}
                     item={item}
-                    isOpen={openDropdownId === item.id}
-                    onOpenChange={(nextOpen) => setOpenDropdownId(nextOpen ? item.id : null)}
+                    isOpen={dropdownState.id === item.id}
+                    openMode={dropdownState.id === item.id ? dropdownState.mode : null}
+                    onOpenChange={(nextOpen, mode) => handleDropdownChange(item.id, nextOpen, mode)}
                     onSelectDestination={handleSelectDestination}
                     activeSection={activeSection}
                   />
@@ -169,7 +191,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
             {/* Region 4: Action Buttons & Responsive Menu Toggle */}
             <div
               data-testid="main-action-group"
-              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
+              className="col-start-2 row-start-1 min-[1680px]:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
             >
               <button
                 type="button"

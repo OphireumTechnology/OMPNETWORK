@@ -9,7 +9,7 @@ import {
   MobileDrawerAction,
   MobileNavigationDrawer,
 } from '../components/navigation/MobileNavigationDrawer';
-import { NavigationDropdown } from '../components/navigation/NavigationDropdown';
+import { DropdownOpenMode, NavigationDropdown } from '../components/navigation/NavigationDropdown';
 import {
   INNOVATION_WEBSITE_NAV,
   isPrimaryNavItemActive,
@@ -59,7 +59,10 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
   statusMeta,
   children,
 }) => {
-  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
+  const [dropdownState, setDropdownState] = useState<{ id: string | null; mode: DropdownOpenMode }>({
+    id: null,
+    mode: null,
+  });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [featureDisabled, setFeatureDisabled] = useState(false);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
@@ -84,14 +87,14 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
 
   // Dismiss open dropdowns on route change or viewport collapse below desktop breakpoint
   useEffect(() => {
-    setOpenDropdownId(null);
+    setDropdownState({ id: null, mode: null });
     setDrawerOpen(false);
   }, [normalizedPath]);
 
   useEffect(() => {
     const handleResize = () => {
       if (window.innerWidth < 1024) {
-        setOpenDropdownId(null);
+        setDropdownState({ id: null, mode: null });
       } else {
         setDrawerOpen(false);
       }
@@ -100,8 +103,21 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  const handleDropdownChange = (itemId: string, nextOpen: boolean, mode?: 'hover' | 'pinned') => {
+    setDropdownState((current) => {
+      if (!nextOpen) {
+        return current.id === itemId ? { id: null, mode: null } : current;
+      }
+      const nextMode = mode ?? 'pinned';
+      if (nextMode === 'hover' && current.mode === 'pinned' && current.id && current.id !== itemId) {
+        return current;
+      }
+      return { id: itemId, mode: nextMode };
+    });
+  };
+
   const handleGo = (target: string) => {
-    setOpenDropdownId(null);
+    setDropdownState({ id: null, mode: null });
     setDrawerOpen(false);
     navigateToAppPath(target);
   };
@@ -151,8 +167,8 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
         <CorporateInfoBar variant="innovation" onReturnToMainWebsite={() => handleGo('/')} />
 
         {/* Regions 2, 3, 4: Zero-Overflow Content-Aware Grid (No horizontal scrolling secondary strip) */}
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+        <div className="max-w-[1440px] min-[1600px]:max-w-[1760px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] min-[1680px]:grid-cols-[auto_1fr_auto] items-center gap-x-4 min-[1680px]:gap-x-5">
             {/* Region 2: Innovation Brand Identity */}
             <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
               <a
@@ -180,11 +196,11 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
               </a>
             </div>
 
-            {/* Region 3: Consolidated 5-Category Primary Navigation (Row 2 on 1024px-1535px; Row 1 on 1536px+) */}
+            {/* Region 3: Consolidated 5-Category Primary Navigation (Row 2 on 1024px-1679px; Row 1 on 1680px+) */}
             <nav
               aria-label="Innovation primary navigation"
               data-testid="innovation-primary-nav"
-              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 min-[1680px]:gap-2.5 col-span-2 row-start-2 min-[1680px]:col-span-1 min-[1680px]:col-start-2 min-[1680px]:row-start-1 py-1.5 min-[1680px]:py-0 border-t border-slate-800/80 min-[1680px]:border-t-0 min-w-0"
             >
               {INNOVATION_WEBSITE_NAV.map((item) => {
                 if (item.kind === 'link' && item.target) {
@@ -215,8 +231,9 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
                   <NavigationDropdown
                     key={item.id}
                     item={item}
-                    isOpen={openDropdownId === item.id}
-                    onOpenChange={(nextOpen) => setOpenDropdownId(nextOpen ? item.id : null)}
+                    isOpen={dropdownState.id === item.id}
+                    openMode={dropdownState.id === item.id ? dropdownState.mode : null}
+                    onOpenChange={(nextOpen, mode) => handleDropdownChange(item.id, nextOpen, mode)}
                     onSelectDestination={handleSelectDestination}
                     currentPath={normalizedPath}
                   />
@@ -227,7 +244,7 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
             {/* Region 4: Action Buttons & Responsive Menu Toggle */}
             <div
               data-testid="innovation-action-group"
-              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
+              className="col-start-2 row-start-1 min-[1680px]:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
             >
               <a
                 href="/portal/innovation"

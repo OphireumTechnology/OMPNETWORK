@@ -7,10 +7,13 @@ import {
   PrimaryNavItem,
 } from './navigationConfig';
 
+export type DropdownOpenMode = 'hover' | 'pinned' | null;
+
 interface NavigationDropdownProps {
   item: PrimaryNavItem;
   isOpen: boolean;
-  onOpenChange: (nextOpen: boolean) => void;
+  openMode?: DropdownOpenMode;
+  onOpenChange: (nextOpen: boolean, mode?: Exclude<DropdownOpenMode, null>) => void;
   onSelectDestination: (dest: NavigationDestination) => void;
   activeSection?: string;
   currentPath?: string;
@@ -19,6 +22,7 @@ interface NavigationDropdownProps {
 export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   item,
   isOpen,
+  openMode = null,
   onOpenChange,
   onSelectDestination,
   activeSection,
@@ -28,11 +32,13 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const horizontalShiftRef = useRef(0);
   const [horizontalShiftPx, setHorizontalShiftPx] = useState(0);
 
   const activeState = { activeSection, currentPath };
   const isCategoryActive = isPrimaryNavItemActive(item, activeState);
   const menuId = `nav-dropdown-panel-${item.id}`;
+  const isPinned = isOpen && openMode === 'pinned';
 
   const clearHoverTimer = () => {
     if (hoverTimerRef.current !== null) {
@@ -48,6 +54,7 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   // Viewport collision detection: keep dropdown/mega-menu strictly within viewport bounds
   useLayoutEffect(() => {
     if (!isOpen) {
+      horizontalShiftRef.current = 0;
       setHorizontalShiftPx(0);
       return;
     }
@@ -55,12 +62,12 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
     const adjustPosition = () => {
       const panel = panelRef.current;
       if (!panel) return;
-      // Measure unshifted rect by temporarily reading current rect minus current shift
+      // Measure unshifted rect by subtracting the currently applied shift tracked in ref
       const rect = panel.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
       const margin = 16;
-      const baseLeft = rect.left - horizontalShiftPx;
-      const baseRight = rect.right - horizontalShiftPx;
+      const baseLeft = rect.left - horizontalShiftRef.current;
+      const baseRight = rect.right - horizontalShiftRef.current;
 
       let nextShift = 0;
       if (baseRight > viewportWidth - margin) {
@@ -69,7 +76,9 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
       if (baseLeft + nextShift < margin) {
         nextShift = margin - baseLeft;
       }
-      setHorizontalShiftPx(Math.round(nextShift));
+      const roundedShift = Math.round(nextShift);
+      horizontalShiftRef.current = roundedShift;
+      setHorizontalShiftPx(roundedShift);
     };
 
     adjustPosition();
@@ -83,6 +92,7 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
 
     const handlePointerDown = (event: MouseEvent | TouchEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        clearHoverTimer();
         onOpenChange(false);
       }
     };
@@ -90,6 +100,7 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        clearHoverTimer();
         onOpenChange(false);
         triggerRef.current?.focus();
       }
@@ -108,24 +119,44 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   const handleMouseEnter = () => {
     if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
       clearHoverTimer();
-      onOpenChange(true);
+      // Never downgrade an already pinned dropdown to hover mode
+      if (!isOpen) {
+        onOpenChange(true, 'hover');
+      }
     }
   };
 
   const handleMouseLeave = () => {
     if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
+      // Click-opened and keyboard-opened menus stay open until explicit dismissal
+      if (isPinned) return;
       clearHoverTimer();
       hoverTimerRef.current = window.setTimeout(() => {
         onOpenChange(false);
-      }, 140);
+      }, 160);
     }
+  };
+
+  const handleTriggerClick = () => {
+    clearHoverTimer();
+    if (!isOpen) {
+      onOpenChange(true, 'pinned');
+      return;
+    }
+    // If pointer hover opened the panel just before the click fired, promote to pinned instead of closing it
+    if (openMode === 'hover') {
+      onOpenChange(true, 'pinned');
+      return;
+    }
+    onOpenChange(false);
   };
 
   const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      if (!isOpen) {
-        onOpenChange(true);
+      clearHoverTimer();
+      if (!isOpen || openMode !== 'pinned') {
+        onOpenChange(true, 'pinned');
       }
       requestAnimationFrame(() => {
         const firstLink = panelRef.current?.querySelector<HTMLAnchorElement>('a[data-nav-item="true"]');
@@ -157,6 +188,7 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   const handleDestinationClick = (event: React.MouseEvent<HTMLAnchorElement>, dest: NavigationDestination) => {
     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
       event.preventDefault();
+      clearHoverTimer();
       onOpenChange(false);
       onSelectDestination(dest);
     }
@@ -209,7 +241,7 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-controls={menuId}
-        onClick={() => onOpenChange(!isOpen)}
+        onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
         className={`inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-2 text-[13.5px] font-medium rounded-md transition-colors duration-150 whitespace-nowrap cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00C2C7] ${
           isCategoryActive || isOpen

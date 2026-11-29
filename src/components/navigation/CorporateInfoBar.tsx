@@ -18,7 +18,7 @@ export const CorporateInfoBar: React.FC<CorporateInfoBarProps> = ({
         data-testid="innovation-utility-bar"
         className="w-full bg-[#080d18] border-b border-slate-800/80 text-[11px] sm:text-xs text-slate-400"
       >
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 min-h-[32px] py-1 flex items-center justify-between gap-3 min-w-0">
+        <div className="max-w-[1440px] min-[1600px]:max-w-[1760px] mx-auto px-4 sm:px-6 min-h-[32px] py-1 flex items-center justify-between gap-3 min-w-0">
           <div className="flex items-center gap-3 min-w-0">
             <a
               href="/"
@@ -63,7 +63,7 @@ export const CorporateInfoBar: React.FC<CorporateInfoBarProps> = ({
       data-testid="corporate-info-bar"
       className="w-full bg-[#080d18] border-b border-slate-800/80 text-[11px] sm:text-xs text-slate-400"
     >
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 min-h-[30px] sm:min-h-[34px] py-1 flex items-center justify-between gap-3 min-w-0">
+      <div className="max-w-[1440px] min-[1600px]:max-w-[1760px] mx-auto px-4 sm:px-6 min-h-[30px] sm:min-h-[34px] py-1 flex items-center justify-between gap-3 min-w-0">
         {/* Left: Founder & CEO + Office Location */}
         <div className="flex items-center gap-3 min-w-0">
           <span className="hidden md:inline-flex items-center gap-1.5 text-slate-300 shrink-0 whitespace-nowrap">
