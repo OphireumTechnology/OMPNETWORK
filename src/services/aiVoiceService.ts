@@ -505,11 +505,14 @@ export class AIVoiceService {
             }
           }
         } catch {
+          // An obsolete initialization must not clean up a newer session's resources.
+          if (this.isStaleSession(gen)) return false;
           // Clean up partial AudioContext resources while preserving the authorized MediaStream
           this.cleanupAudioContextNodesOnly();
         }
       }
 
+      if (this.isStaleSession(gen)) return false;
       this.setLifecycleState('CONNECTING');
 
       // Negotiate voice session & continuity metadata over HTTP first
