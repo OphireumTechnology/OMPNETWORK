@@ -171,12 +171,17 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
       { path: '/innovation', testId: 'innovation-header' },
     ]) {
       await page.goto(route.path);
+      // Lazy route rendering must complete before measuring header geometry.
+      await expect(page.getByTestId(route.testId)).toBeVisible();
       for (const zoom of REQUIRED_ZOOM_LEVELS) {
         // Simulate effective CSS viewport reflow of a 1440x900 desktop window at each zoom factor
         const effectiveWidth = Math.max(320, Math.round(1440 / zoom));
         const effectiveHeight = Math.max(450, Math.round(900 / zoom));
         await page.setViewportSize({ width: effectiveWidth, height: effectiveHeight });
         const audit = await auditHeaderGeometry(page, route.testId);
+        expect(audit.docOverflowPx, `${route.path} document overflow at ${effectiveWidth}px`).toBeLessThanOrEqual(0);
+        expect(audit.outOfBoundsItems, `${route.path} out-of-bounds controls at ${effectiveWidth}px`).toEqual([]);
+        expect(audit.visibleInteractiveCount).toBeGreaterThan(0);
         expect(
           audit.collisions,
           `${route.path} collision at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
