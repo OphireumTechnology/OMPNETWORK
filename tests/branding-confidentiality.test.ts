@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../src/server/app';
 import { CentralKnowledgeService } from '../src/server/ai/knowledgeService';
@@ -11,6 +13,7 @@ import {
 } from '../src/server/ai/brandingConfidentiality';
 import { COMPANY_CONFIG } from '../src/data/companyConfig';
 import { BRAND_ASSETS } from '../src/data/brandAssets';
+import { sanitizeAndVerifyDist } from '../vite.config';
 
 const ROOT = process.cwd();
 
@@ -67,22 +70,100 @@ test('Branding Confidentiality 1.0 — About & Governance completely removes Bra
   assert.ok(BRAND_ASSETS.primaryLogo.includes('ophireum-logo.png'));
 });
 
-test('Branding Confidentiality 1.0 — Restricted brand board asset is protected privately and excluded from public/', () => {
-  // Removed from public/ so it cannot be served or bundled publicly
+test('Branding Confidentiality 1.0 & 15.3 — Restricted brand board excluded from public/, dist/, Git & Docker with synthetic Vite hygiene verification', () => {
+  // 1. Restricted Brand Board must NEVER exist in public/ or compiled dist/
   assert.equal(fs.existsSync(path.join(ROOT, 'public/branding/ophireum-brand-board.png')), false);
+  assert.equal(fs.existsSync(path.join(ROOT, 'dist/branding/ophireum-brand-board.png')), false);
 
-  // Original company record is preserved privately (not permanently deleted)
-  assert.equal(fs.existsSync(path.join(ROOT, 'private/branding/ophireum-brand-board.png')), true);
+  // 2. Confidential branding directories & file patterns are explicitly excluded from Git and Docker
+  //    (Private archival verification is separated from public repository CI; clean Git checkouts MUST NOT contain real confidential assets.)
+  const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  assert.ok(gitignore.includes('private/'));
+  assert.ok(gitignore.includes('private/branding/'));
+  assert.ok(gitignore.includes('*brand-board*'));
+  assert.ok(gitignore.includes('*brand_board*'));
+  assert.ok(gitignore.includes('OPHIREUM_OFFICIAL_BRAND*'));
 
-  // Approved public corporate logos remain intact
-  assert.equal(fs.existsSync(path.join(ROOT, 'public/branding/ophireum-logo.png')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'public/branding/ophireum-logo-1024.png')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'public/branding/favicon-32x32.png')), true);
+  const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8');
+  assert.ok(dockerignore.includes('private/'));
+  assert.ok(dockerignore.includes('private/branding/'));
+  assert.ok(dockerignore.includes('docs/branding/'));
+  assert.ok(dockerignore.includes('*brand-board*'));
+  assert.ok(dockerignore.includes('OPHIREUM_OFFICIAL_BRAND*'));
 
-  // Vite build hygiene plugin explicitly blocks internal branding artifacts
+  // 3. Inside a Git checkout (including GitHub Actions CI), verify ZERO restricted branding documents are tracked by Git
+  if (fs.existsSync(path.join(ROOT, '.git'))) {
+    const trackedFiles = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const leakedTracked = trackedFiles.filter((file) => /(^|\/)private\/|brand[-_ ]?board/i.test(file));
+    assert.deepEqual(
+      leakedTracked,
+      [],
+      `Confidential branding asset must never be tracked by Git: ${leakedTracked.join(', ')}`
+    );
+  }
+
+  // 4. Approved public corporate logos remain intact and non-empty
+  for (const approvedAsset of [
+    'public/branding/ophireum-logo.png',
+    'public/branding/ophireum-logo-1024.png',
+    'public/branding/favicon-32x32.png',
+  ]) {
+    const absPath = path.join(ROOT, approvedAsset);
+    assert.equal(fs.existsSync(absPath), true, `Missing approved corporate asset: ${approvedAsset}`);
+    assert.ok(fs.statSync(absPath).size > 0, `Approved corporate asset is empty: ${approvedAsset}`);
+  }
+
+  // 5. Vite build confidentiality protection verified dynamically using synthetic, non-confidential fixtures
   const viteCfg = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
   assert.ok(viteCfg.includes('brand[-_ ]?board'));
   assert.ok(viteCfg.includes('Official Brand Board & Design Standard'));
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ophireum-brand-hygiene-'));
+  try {
+    // 5a. Clean synthetic build output with approved logo passes
+    const cleanDist = path.join(tmpRoot, 'clean-dist');
+    fs.mkdirSync(path.join(cleanDist, 'branding'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDist, 'branding', 'ophireum-logo.png'), Buffer.from('synthetic-logo-bytes'));
+    fs.writeFileSync(path.join(cleanDist, 'index.html'), '<!doctype html><html><title>OPHIREUM</title></html>');
+    assert.doesNotThrow(() => sanitizeAndVerifyDist(cleanDist));
+
+    // 5b. Synthetic restricted brand-board filename MUST fail the build
+    const badFileDist = path.join(tmpRoot, 'bad-file-dist');
+    fs.mkdirSync(path.join(badFileDist, 'branding'), { recursive: true });
+    fs.writeFileSync(path.join(badFileDist, 'branding', 'synthetic-brand-board.png'), Buffer.from('synthetic-fixture'));
+    assert.throws(
+      () => sanitizeAndVerifyDist(badFileDist),
+      /INTERNAL_ONLY branding asset/i,
+      'Vite hygiene guard must block restricted brand-board filenames'
+    );
+
+    // 5c. Synthetic private/ directory MUST fail the build
+    const badDirDist = path.join(tmpRoot, 'bad-dir-dist');
+    fs.mkdirSync(path.join(badDirDist, 'private', 'branding'), { recursive: true });
+    fs.writeFileSync(path.join(badDirDist, 'private', 'branding', 'synthetic.txt'), 'synthetic-private-fixture');
+    assert.throws(
+      () => sanitizeAndVerifyDist(badDirDist),
+      /confidential directory/i,
+      'Vite hygiene guard must block private/ directories from entering public output'
+    );
+
+    // 5d. Synthetic compiled text bundle leaking palette specs or brand board copy MUST fail the build
+    const badBundleDist = path.join(tmpRoot, 'bad-bundle-dist');
+    fs.mkdirSync(path.join(badBundleDist, 'assets'), { recursive: true });
+    fs.writeFileSync(
+      path.join(badBundleDist, 'assets', 'synthetic-bundle.js'),
+      'export const leaked = "Official Brand Board & Design Standard — Graphite #111827";'
+    );
+    assert.throws(
+      () => sanitizeAndVerifyDist(badBundleDist),
+      /forbidden secret or internal branding identifier/i,
+      'Vite hygiene guard must block internal branding specs in compiled JS bundles'
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('Branding Confidentiality 1.0 — CentralKnowledgeService enforces INTERNAL_ONLY isolation for branding docs at ingestion and retrieval', async () => {

@@ -18,63 +18,63 @@ const FORBIDDEN_CONFIDENTIAL_FILE_PATTERNS = [
 const FORBIDDEN_PUBLIC_SECRET_REGEX =
   /SUPABASE_SERVICE_ROLE_KEY|ADMIN_BOOTSTRAP_PASSWORD|ADMIN_SESSION_SECRET|PORTAL_SIGNING_SECRET|RESEND_API_KEY|GOOGLE_SERVICE_ACCOUNT|XENDIT_SECRET_KEY|PAYMONGO_SECRET_KEY|MAYA_SECRET_KEY|PAYPAL_CLIENT_SECRET|GOTYME_API_SECRET|CARD_GATEWAY_SECRET_KEY|Official Brand Board & Design Standard|Inspect Brand Board|ophireum-brand-board\.png|Graphite #111827|Technology Cyan #00C2C7|Silver Gray #F3F4F6|Gold #D4AF37/;
 
-function ophireumPublicAssetHygiene(): Plugin {
-  const sanitizeAndVerifyDist = (distDir: string) => {
-    if (!fs.existsSync(distDir)) return;
+export function sanitizeAndVerifyDist(distDir: string): void {
+  if (!fs.existsSync(distDir)) return;
 
-    const walk = (currentDir: string) => {
-      for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
-        const fullPath = path.join(currentDir, entry.name);
-        const relPath = path.relative(distDir, fullPath).replace(/\\/g, '/');
+  const walk = (currentDir: string) => {
+    for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
+      const fullPath = path.join(currentDir, entry.name);
+      const relPath = path.relative(distDir, fullPath).replace(/\\/g, '/');
 
-        // Backend server bundle lives in dist/server and is never deployed to GitHub Pages
-        if (relPath === 'server' || relPath.startsWith('server/')) {
-          continue;
-        }
+      // Backend server bundle lives in dist/server and is never deployed to GitHub Pages
+      if (relPath === 'server' || relPath.startsWith('server/')) {
+        continue;
+      }
 
-        if (entry.isDirectory()) {
-          if (FORBIDDEN_CONFIDENTIAL_DIR_NAMES.has(entry.name)) {
-            throw new Error(
-              `[ophireum-public-asset-hygiene] Blocked build: confidential directory (dist/${relPath}) must never enter public output`
-            );
-          }
-          if (FORBIDDEN_PUBLIC_DIR_NAMES.has(entry.name)) {
-            fs.rmSync(fullPath, {recursive: true, force: true});
-            continue;
-          }
-          walk(fullPath);
-          continue;
-        }
-
-        if (FORBIDDEN_CONFIDENTIAL_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) {
+      if (entry.isDirectory()) {
+        if (FORBIDDEN_CONFIDENTIAL_DIR_NAMES.has(entry.name)) {
           throw new Error(
-            `[ophireum-public-asset-hygiene] Blocked build: INTERNAL_ONLY branding asset (dist/${relPath}) must never enter public output`
+            `[ophireum-public-asset-hygiene] Blocked build: confidential directory (dist/${relPath}) must never enter public output`
           );
         }
-
-        if (FORBIDDEN_PUBLIC_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) {
-          fs.rmSync(fullPath, {force: true});
+        if (FORBIDDEN_PUBLIC_DIR_NAMES.has(entry.name)) {
+          fs.rmSync(fullPath, {recursive: true, force: true});
           continue;
         }
+        walk(fullPath);
+        continue;
+      }
 
-        // Scan text-like public artifacts for forbidden server secret identifiers and internal branding specs
-        const ext = path.extname(entry.name).toLowerCase();
-        const isBinaryAsset = ['.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.wav', '.mp4'].includes(ext);
-        if (!isBinaryAsset) {
-          const content = fs.readFileSync(fullPath, 'utf8');
-          const match = content.match(FORBIDDEN_PUBLIC_SECRET_REGEX);
-          if (match) {
-            throw new Error(
-              `[ophireum-public-asset-hygiene] Blocked build: forbidden secret or internal branding identifier (${match[0]}) found in public artifact dist/${relPath}`
-            );
-          }
+      if (FORBIDDEN_CONFIDENTIAL_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) {
+        throw new Error(
+          `[ophireum-public-asset-hygiene] Blocked build: INTERNAL_ONLY branding asset (dist/${relPath}) must never enter public output`
+        );
+      }
+
+      if (FORBIDDEN_PUBLIC_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) {
+        fs.rmSync(fullPath, {force: true});
+        continue;
+      }
+
+      // Scan text-like public artifacts for forbidden server secret identifiers and internal branding specs
+      const ext = path.extname(entry.name).toLowerCase();
+      const isBinaryAsset = ['.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.wav', '.mp4'].includes(ext);
+      if (!isBinaryAsset) {
+        const content = fs.readFileSync(fullPath, 'utf8');
+        const match = content.match(FORBIDDEN_PUBLIC_SECRET_REGEX);
+        if (match) {
+          throw new Error(
+            `[ophireum-public-asset-hygiene] Blocked build: forbidden secret or internal branding identifier (${match[0]}) found in public artifact dist/${relPath}`
+          );
         }
       }
-    };
-
-    walk(distDir);
+    }
   };
 
+  walk(distDir);
+}
+
+function ophireumPublicAssetHygiene(): Plugin {
   return {
     name: 'ophireum-public-asset-hygiene',
     apply: 'build',
