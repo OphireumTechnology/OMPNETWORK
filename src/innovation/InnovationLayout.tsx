@@ -151,8 +151,8 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
         <CorporateInfoBar variant="innovation" onReturnToMainWebsite={() => handleGo('/')} />
 
         {/* Regions 2, 3, 4: Zero-Overflow Content-Aware Grid (No horizontal scrolling secondary strip) */}
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+        <div className="max-w-[1920px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] min-[1920px]:grid-cols-[auto_1fr_auto] items-center gap-x-4 min-[1920px]:gap-x-8">
             {/* Region 2: Innovation Brand Identity */}
             <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
               <a
@@ -170,7 +170,7 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
                   className="shrink-0 w-9 h-9 sm:w-11 sm:h-11 lg:w-11 lg:h-11 [&>div]:w-full [&>div]:h-full"
                 />
                 <div className="min-w-0">
-                  <span className="block text-[12px] min-[390px]:text-[13px] sm:text-[14.5px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words sm:whitespace-nowrap">
+                  <span className="block text-[12px] min-[390px]:text-[13px] sm:text-[14.5px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words lg:whitespace-nowrap">
                     OPHIREUM AI INNOVATION NETWORK
                   </span>
                   <span className="block text-[9.5px] sm:text-[10.5px] font-mono text-[#00C2C7] tracking-wider truncate mt-0.5">
@@ -180,11 +180,11 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
               </a>
             </div>
 
-            {/* Region 3: Consolidated 5-Category Primary Navigation (Row 2 on 1024px-1535px; Row 1 on 1536px+) */}
+            {/* Region 3: Consolidated 5-Category Primary Navigation (Row 2 on 1024px-1919px; Row 1 on 1920px+) */}
             <nav
               aria-label="Innovation primary navigation"
               data-testid="innovation-primary-nav"
-              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 min-[1920px]:gap-4 col-span-2 row-start-2 min-[1920px]:col-span-1 min-[1920px]:col-start-2 min-[1920px]:row-start-1 py-1.5 min-[1920px]:py-0 border-t border-slate-800/80 min-[1920px]:border-t-0 min-w-0"
             >
               {INNOVATION_WEBSITE_NAV.map((item) => {
                 if (item.kind === 'link' && item.target) {
@@ -227,7 +227,7 @@ export const InnovationLayout: React.FC<InnovationLayoutProps> = ({
             {/* Region 4: Action Buttons & Responsive Menu Toggle */}
             <div
               data-testid="innovation-action-group"
-              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
+              className="col-start-2 row-start-1 min-[1920px]:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
             >
               <a
                 href="/portal/innovation"
