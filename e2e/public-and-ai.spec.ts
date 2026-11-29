@@ -345,6 +345,9 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
       });
     }
 
+    // Exercise the supported reduced-motion accessibility mode for the functional voice journey.
+    // Keep the normal-motion landing/navigation test separate and unchanged.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/');
 
     const launcher = page.getByRole('button', { name: /Open AI Solutions Consultant/i });
