@@ -398,6 +398,7 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
           : 'inactive';
       });
       observedLifecycles.push(`${label}:${state}`);
+      console.log(`[voice-lifecycle] ${label}:${state}`);
     };
 
     try {
@@ -414,7 +415,9 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
       // Explicitly grant consent to acquire microphone
       const confirmConsentBtn = page.getByTestId('voice-consent-confirm');
       await expect(confirmConsentBtn).toBeVisible();
+      console.log('[voice-lifecycle] consent-click');
       await confirmConsentBtn.click();
+      console.log('[voice-lifecycle] consent-click-complete');
 
       // Active voice controls & Mute Microphone button
       const muteMicBtn = page.getByRole('button', { name: 'Mute Microphone' });
@@ -476,6 +479,7 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
       // End Voice Conversation cleanly -> returns to Start Voice and stops live track
       const endVoiceBtn = page.getByRole('button', { name: 'End Voice Conversation' });
       await expect(endVoiceBtn).toBeVisible();
+      console.log('[voice-lifecycle] end-click');
       await endVoiceBtn.click();
       await expect(page.getByRole('button', { name: /Start Voice/i })).toBeVisible();
       await recordLifecycle('after-end');
@@ -489,6 +493,7 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
         expect(trackStopped?.readyState).toBe('ended');
       }
 
+      console.log('[voice-lifecycle] restart-begin');
       // Session Restart Verification: Start Voice -> Consent -> Active Controls -> End cleanly
       await page.getByRole('button', { name: /Start Voice/i }).click();
       await expect(page.getByTestId('voice-disclosure-panel')).toBeVisible();
