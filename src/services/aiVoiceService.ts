@@ -466,7 +466,7 @@ export class AIVoiceService {
             await this.resumeAudioContextSafely(captureCtx, 400);
           }
           if (this.isStaleSession(gen)) {
-            this.cleanupAudioContextNodesOnly();
+            // stopSession owns cleanup; a newer generation may already own the shared fields.
             return false;
           }
 
@@ -571,7 +571,7 @@ export class AIVoiceService {
         );
       } finally {
         if (sessionTimer) clearTimeout(sessionTimer);
-        this.sessionAbortController = null;
+        if (gen === this.sessionGeneration) this.sessionAbortController = null;
       }
 
       // Attempt native bidirectional WebSocket (/api/voice/live) when browser supports WebSocket & Gemini is configured
@@ -808,6 +808,9 @@ export class AIVoiceService {
         if (workletTimer) clearTimeout(workletTimer);
       }
     }
+
+    // A timed-out worklet may settle after stop/restart; never attach nodes to an obsolete session.
+    if (this.isStaleSession(gen) || this.captureAudioContext !== ctx) return;
 
     // Legacy ScriptProcessorNode fallback for older browsers or stalled AudioWorklet threads
     if (typeof ctx.createScriptProcessor === 'function') {
