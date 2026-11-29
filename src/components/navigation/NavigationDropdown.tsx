@@ -27,23 +27,11 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const hoverTimerRef = useRef<number | null>(null);
   const [horizontalShiftPx, setHorizontalShiftPx] = useState(0);
 
   const activeState = { activeSection, currentPath };
   const isCategoryActive = isPrimaryNavItemActive(item, activeState);
   const menuId = `nav-dropdown-panel-${item.id}`;
-
-  const clearHoverTimer = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => clearHoverTimer();
-  }, []);
 
   // Viewport collision detection: keep dropdown/mega-menu strictly within viewport bounds
   useLayoutEffect(() => {
@@ -104,22 +92,6 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onOpenChange]);
-
-  const handleMouseEnter = () => {
-    if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
-      clearHoverTimer();
-      onOpenChange(true);
-    }
-  };
-
-  const handleMouseLeave = () => {
-    if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
-      clearHoverTimer();
-      hoverTimerRef.current = window.setTimeout(() => {
-        onOpenChange(false);
-      }, 140);
-    }
-  };
 
   const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowDown') {
@@ -199,8 +171,6 @@ export const NavigationDropdown: React.FC<NavigationDropdownProps> = ({
     <div
       ref={containerRef}
       className="relative"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
     >
       <button
         ref={triggerRef}
