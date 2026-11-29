@@ -17,6 +17,8 @@ const MIGRATION_FILES = [
   '005_ai_conversation_persistence.sql',
   '006_enterprise_reliability_and_ai_memory.sql',
   '007_native_postgresql_runtime_support.sql',
+  '008_ai_innovation_network.sql',
+  '009_ai_innovation_network_v2.sql',
 ];
 
 async function bootstrapSupabaseFixtures(pg: PGlite) {
@@ -100,7 +102,7 @@ async function bootstrapSupabaseFixtures(pg: PGlite) {
   `);
 }
 
-describe('Real PostgreSQL 16 Migration Chain (000–007), RLS, Storage, Atomic RPC & DR Verification', () => {
+describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic RPC & DR Verification', () => {
   let pg: PGlite;
 
   before(async () => {
@@ -112,7 +114,7 @@ describe('Real PostgreSQL 16 Migration Chain (000–007), RLS, Storage, Atomic R
     await pg.close();
   });
 
-  it('executes complete migration chain 000 -> 007 cleanly and verifies 004, 005, 006 & 007 idempotency', async () => {
+  it('executes complete migration chain 000 -> 009 cleanly and verifies 004–009 idempotency', async () => {
     for (const file of MIGRATION_FILES) {
       const fullPath = path.join(MIGRATIONS_DIR, file);
       assert.ok(fs.existsSync(fullPath), `Migration missing: ${file}`);
@@ -120,12 +122,14 @@ describe('Real PostgreSQL 16 Migration Chain (000–007), RLS, Storage, Atomic R
       await pg.exec(sql);
     }
 
-    // Re-run 004, 005, 006, and 007 to confirm idempotent upgrade compatibility
+    // Re-run 004 through 009 to confirm idempotent upgrade compatibility
     for (const idempFile of [
       '004_reconciliation_hardening.sql',
       '005_ai_conversation_persistence.sql',
       '006_enterprise_reliability_and_ai_memory.sql',
       '007_native_postgresql_runtime_support.sql',
+      '008_ai_innovation_network.sql',
+      '009_ai_innovation_network_v2.sql',
     ]) {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, idempFile), 'utf8');
       await pg.exec(sql);
@@ -177,11 +181,37 @@ describe('Real PostgreSQL 16 Migration Chain (000–007), RLS, Storage, Atomic R
       assert.ok(names.has(required), `Missing required table: ${required}`);
     }
 
-    // Verify native PG principal helper functions and zero permissive USING(true) RLS policies
-    const rlsTrue = await pg.query<{ tablename: string; policyname: string }>(
-      `SELECT tablename, policyname FROM pg_policies WHERE schemaname = 'public' AND qual = 'true'`
+    // Verify Innovation Network V1 & V2 tables are provisioned cleanly
+    for (const innovationTable of [
+      'innovation_programs',
+      'innovation_funding_opportunities',
+      'innovation_academy_courses',
+      'innovation_research_projects',
+      'innovation_agent_executions',
+      'innovation_ai_systems',
+      'innovation_businesses',
+      'innovation_governance_reviews',
+      'innovation_evidence_documents',
+      'innovation_agent_evaluations',
+    ]) {
+      assert.ok(names.has(innovationTable), `Missing required Innovation Network table: ${innovationTable}`);
+    }
+
+    // Verify native PG principal helper functions and zero permissive USING(true) or WITH CHECK(true) RLS policies
+    const rlsTrue = await pg.query<{ tablename: string; policyname: string; qual: string | null; with_check: string | null }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public'
+         AND (
+           lower(coalesce(qual, '')) IN ('true', '(true)', '(1 = 1)', '1 = 1')
+           OR lower(coalesce(with_check, '')) IN ('true', '(true)', '(1 = 1)', '1 = 1')
+         )`
     );
-    assert.equal(rlsTrue.rows.length, 0, `Forbidden permissive RLS USING (true) policies found: ${JSON.stringify(rlsTrue.rows)}`);
+    assert.equal(
+      rlsTrue.rows.length,
+      0,
+      `Forbidden permissive RLS policy found: ${JSON.stringify(rlsTrue.rows)}`
+    );
   });
 
   it('provisions all 6 private storage buckets with public = false and RLS policies', async () => {

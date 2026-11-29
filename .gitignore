@@ -9,6 +9,12 @@ coverage/
 .env*
 !.env.example
 .portal-data/
+.innovation-data/
+private/
+private/branding/
+*brand-board*
+*brand_board*
+OPHIREUM_OFFICIAL_BRAND*
 public/assets/aistudio/
 Paste_*
 playwright-report/

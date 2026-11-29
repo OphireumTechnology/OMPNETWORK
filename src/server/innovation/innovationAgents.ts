@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import type { AdminRole, DatabaseRepository } from '../db/types';
-import type { CentralKnowledgeService } from '../ai/knowledgeService';
+import { CentralKnowledgeService, isAuthorizedInternalStaffRole } from '../ai/knowledgeService';
 import type { InnovationRepository } from './innovationRepository';
 import {
   AgentExecutionMode,
@@ -645,11 +645,12 @@ export class InnovationAgentService {
           executedAt,
         });
       } else if (tool === 'search_knowledge') {
+        const staffAuthorized = isAuthorizedInternalStaffRole(actorRole);
         const hits = await this.knowledgeService.search(prompt.slice(0, 240), {
           limit: 3,
-          tenantScope: 'public',
-          actorRole,
-          includeInternal: true,
+          tenantScope: staffAuthorized ? 'ophireum_internal' : 'public',
+          actorRole: staffAuthorized ? actorRole : 'public',
+          includeInternal: staffAuthorized,
         });
         for (const h of hits) citations.push(h.citationLabel);
         findings.knowledgeHits = hits.map((h) => ({ title: h.documentTitle, confidence: h.confidence }));

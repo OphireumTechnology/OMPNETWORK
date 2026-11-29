@@ -11,6 +11,10 @@ import { AiConversationStore, SessionAccessContext } from './conversationService
 import { RECEPTIONIST_TOOL_DECLARATIONS, ReceptionistToolExecutor } from './receptionistTools';
 import { logStructured } from '../logger';
 import { sanitizePlainText } from '../validation';
+import {
+  isRestrictedBrandingDocumentRequest,
+  RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+} from './brandingConfidentiality';
 
 export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
 export const GEMINI_LIVE_VOICE_NAME = 'Zephyr';
@@ -511,6 +515,25 @@ export function attachLiveVoiceGateway(
                 clientMessageId: parsed.clientMessageId,
               });
               sendJson({ type: 'transcript', sender: 'user', text, isFinal: true });
+
+              if (isRestrictedBrandingDocumentRequest(text)) {
+                await deps.conversationStore.appendMessage({
+                  sessionKey: activeSessionKey,
+                  access: currentAccess(),
+                  sender: 'assistant',
+                  channel: 'live_audio',
+                  content: RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+                  metadata: { policyRefusal: true, policy: 'branding_confidentiality' },
+                });
+                sendJson({
+                  type: 'transcript',
+                  sender: 'assistant',
+                  text: RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+                  isFinal: true,
+                });
+                sendJson({ type: 'turn_complete' });
+                return;
+              }
 
               if (liveSession && typeof liveSession.sendClientContent === 'function') {
                 liveSession.sendClientContent({

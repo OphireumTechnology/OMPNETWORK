@@ -1,0 +1,34 @@
+# OPHIREUM NETWORK — Docker & Railpack Build Context Exclusions (Master Recovery 15.2)
+# Prevents internal corporate branding documentation, local secrets, and test artifacts
+# from entering backend or container deployment images.
+
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+.portal-data/
+.innovation-data/
+public/assets/aistudio/
+Paste_*
+
+# INTERNAL_ONLY corporate branding archives & design documentation
+private/
+private/branding/
+docs/branding/
+*brand-board*
+*brand_board*
+OPHIREUM_OFFICIAL_BRAND*
+
+*.log
+*.dump
+*.sql.bak
+.DS_Store

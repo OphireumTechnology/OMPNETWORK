@@ -56,14 +56,67 @@ jobs:
             echo "Forbidden development assets/aistudio directory detected in public/ or dist/!"
             exit 1
           fi
+          if git ls-files | grep -iE "(^|/)private/|brand[-_ ]?board"; then
+            echo "Forbidden INTERNAL_ONLY private branding asset is tracked by Git!"
+            exit 1
+          fi
           if find public dist -maxdepth 4 -type f \( -name 'Paste_*' -o -iname '*brand-board*' -o -iname '*brand_board*' -o -iname '*OPHIREUM_OFFICIAL_BRAND*' \) 2>/dev/null | grep -q .; then
             echo "Forbidden development transcript or INTERNAL_ONLY branding file detected in public/ or dist/!"
+            exit 1
+          fi
+          if grep -rnE "Official Brand Board & Design Standard|Inspect Brand Board|ophireum-brand-board\.png|Graphite #111827|Technology Cyan #00C2C7|Silver Gray #F3F4F6|Gold #D4AF37" dist/index.html dist/assets 2>/dev/null; then
+            echo "Forbidden internal corporate branding specification detected in compiled public bundle!"
             exit 1
           fi
           if grep -rnE "rawBody \|\| JSON\.stringify\(req\.body" src/server/; then
             echo "Forbidden JSON.stringify(req.body) webhook signature fallback detected!"
             exit 1
           fi
+
+  postgres-live-integration:
+    needs: verify
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ophireum_ci
+          POSTGRES_PASSWORD: ophireum_ci_password
+          POSTGRES_DB: ophireum_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly from package-lock.json
+        run: npm ci --include=optional --no-audit --no-fund
+
+      - name: Execute standalone Migrations 000-009 against live PostgreSQL 16 TCP service
+        env:
+          DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+        run: |
+          npm run db:migrate:dry-run
+          npm run db:migrate
+          npm run db:migrate
+
+      - name: Execute Native PostgreSQL Repository, Multi-Replica AI & Portal E2E Suite against live PG16
+        env:
+          TEST_DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+        run: npm run test:pg
 
   playwright-e2e:
     needs: verify
@@ -107,7 +160,7 @@ jobs:
           if-no-files-found: ignore
 
   build:
-    needs: [verify, playwright-e2e]
+    needs: [verify, postgres-live-integration, playwright-e2e]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -142,8 +195,8 @@ jobs:
             echo "ERROR: Development transcript, log, dump, env, or INTERNAL_ONLY branding file detected in dist/!"
             exit 1
           fi
-          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_BOOTSTRAP_PASSWORD|ADMIN_SESSION_SECRET|PORTAL_SIGNING_SECRET|RESEND_API_KEY|GOOGLE_SERVICE_ACCOUNT|XENDIT_SECRET_KEY|PAYMONGO_SECRET_KEY|MAYA_SECRET_KEY|PAYPAL_CLIENT_SECRET|GOTYME_API_SECRET|CARD_GATEWAY_SECRET_KEY" dist/; then
-            echo "ERROR: Server secret identifier detected in built frontend bundle!"
+          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_BOOTSTRAP_PASSWORD|ADMIN_SESSION_SECRET|PORTAL_SIGNING_SECRET|RESEND_API_KEY|GOOGLE_SERVICE_ACCOUNT|XENDIT_SECRET_KEY|PAYMONGO_SECRET_KEY|MAYA_SECRET_KEY|PAYPAL_CLIENT_SECRET|GOTYME_API_SECRET|CARD_GATEWAY_SECRET_KEY|Official Brand Board & Design Standard|Inspect Brand Board|ophireum-brand-board\.png|Graphite #111827|Technology Cyan #00C2C7|Silver Gray #F3F4F6|Gold #D4AF37" dist/; then
+            echo "ERROR: Server secret or internal branding identifier detected in built frontend bundle!"
             exit 1
           fi
 
@@ -157,7 +210,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: [verify, playwright-e2e, build]
+    needs: [verify, postgres-live-integration, playwright-e2e, build]
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

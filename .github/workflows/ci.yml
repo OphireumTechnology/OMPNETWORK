@@ -2,9 +2,9 @@ name: CI Security, Migration, Lint, Production Smoke & Playwright E2E
 
 on:
   push:
-    branches: [main, 'repair/**', 'release/**', 'fix/**']
+    branches: [main, 'repair/**', 'recovery/**', 'release/**', 'fix/**']
   pull_request:
-    branches: [main, 'repair/**', 'release/**', 'fix/**']
+    branches: [main, 'repair/**', 'recovery/**', 'release/**', 'fix/**']
 
 permissions:
   contents: read
@@ -64,8 +64,16 @@ jobs:
             echo "Forbidden development assets/aistudio directory detected in public/ or dist/!"
             exit 1
           fi
+          if git ls-files | grep -iE "(^|/)private/|brand[-_ ]?board"; then
+            echo "Forbidden INTERNAL_ONLY private branding asset is tracked by Git!"
+            exit 1
+          fi
           if find public dist -maxdepth 4 -type f \( -name 'Paste_*' -o -iname '*brand-board*' -o -iname '*brand_board*' -o -iname '*OPHIREUM_OFFICIAL_BRAND*' \) 2>/dev/null | grep -q .; then
             echo "Forbidden development transcript or INTERNAL_ONLY branding file detected in public/ or dist/!"
+            exit 1
+          fi
+          if grep -rnE "Official Brand Board & Design Standard|Inspect Brand Board|ophireum-brand-board\.png|Graphite #111827|Technology Cyan #00C2C7|Silver Gray #F3F4F6|Gold #D4AF37" dist/index.html dist/assets 2>/dev/null; then
+            echo "Forbidden internal corporate branding specification detected in compiled public bundle!"
             exit 1
           fi
           if grep -rnE "rawBody \|\| JSON\.stringify\(req\.body" src/server/; then

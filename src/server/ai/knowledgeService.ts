@@ -229,7 +229,7 @@ const ALL_PUBLIC_AND_STAFF: KnowledgeDocumentRecord['allowedRoles'] = [
   'auditor',
 ];
 
-const INTERNAL_STAFF_ROLES: KnowledgeDocumentRecord['allowedRoles'] = [
+export const INTERNAL_STAFF_ROLES: KnowledgeDocumentRecord['allowedRoles'] = [
   'super_admin',
   'admin',
   'operations_manager',
@@ -240,6 +240,12 @@ const INTERNAL_STAFF_ROLES: KnowledgeDocumentRecord['allowedRoles'] = [
   'support_officer',
   'auditor',
 ];
+
+const INTERNAL_STAFF_ROLE_SET = new Set<string>(INTERNAL_STAFF_ROLES);
+
+export function isAuthorizedInternalStaffRole(role: string | undefined): boolean {
+  return Boolean(role && INTERNAL_STAFF_ROLE_SET.has(role));
+}
 
 const DEFAULT_SEED_DOCUMENTS: Array<{
   title: string;
@@ -845,15 +851,20 @@ export class CentralKnowledgeService {
     const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
     const minScore = options?.minScore ?? 0.05;
     const requestedTenant = (options?.tenantScope || options?.tenantUserId || 'public').trim();
+    const explicitTenantUserId = (options?.tenantUserId || '').trim();
     const actorRole =
       options?.actorRole ??
-      (requestedTenant !== 'public' && requestedTenant !== 'ophireum_internal' ? 'customer' : 'public');
-    const isAdminActor = actorRole !== 'public' && actorRole !== 'customer';
+      (explicitTenantUserId && explicitTenantUserId !== 'public' && explicitTenantUserId !== 'ophireum_internal'
+        ? 'customer'
+        : 'public');
+    const isAdminActor = isAuthorizedInternalStaffRole(actorRole);
+    const isCustomerActor = actorRole === 'customer';
+    const allowInternal = isAdminActor && Boolean(options?.includeInternal);
 
     const authorizedChunks = this.chunks.filter((chunk) => {
       const doc = this.documents.find((d) => d.id === chunk.documentId);
       if (!doc || doc.status !== 'approved') return false;
-      if ((!isAdminActor || !options?.includeInternal) && isRestrictedBrandingDocument(doc)) {
+      if (!allowInternal && isRestrictedBrandingDocument(doc)) {
         return false;
       }
       if (options?.category && doc.category !== options.category) return false;
@@ -861,8 +872,25 @@ export class CentralKnowledgeService {
 
       if (chunk.tenantScope !== 'public') {
         if (chunk.tenantScope === 'ophireum_internal') {
-          if (!isAdminActor || !options?.includeInternal) return false;
-        } else if (chunk.tenantScope !== requestedTenant) {
+          if (!allowInternal) return false;
+        } else if (isAdminActor) {
+          if (requestedTenant !== 'ophireum_internal' && chunk.tenantScope !== requestedTenant) {
+            return false;
+          }
+          if (!allowInternal && chunk.tenantScope !== requestedTenant) {
+            return false;
+          }
+        } else if (isCustomerActor) {
+          if (
+            !requestedTenant ||
+            requestedTenant === 'public' ||
+            requestedTenant === 'ophireum_internal' ||
+            chunk.tenantScope !== requestedTenant
+          ) {
+            return false;
+          }
+        } else {
+          // Public or unrecognized callers may NEVER read non-public tenant chunks
           return false;
         }
       }
@@ -965,21 +993,39 @@ export class CentralKnowledgeService {
       const qTokens = new Set(tokenize(query));
       const requestedTenant = (options?.tenantScope || 'public').trim();
       const actorRole = options?.actorRole ?? 'public';
-      const isAdminActor = actorRole !== 'public' && actorRole !== 'customer';
+      const isAdminActor = isAuthorizedInternalStaffRole(actorRole);
+      const isCustomerActor = actorRole === 'customer';
+      const allowInternal = isAdminActor && Boolean(options?.includeInternal);
       const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
 
       const keywordHits: KnowledgeSearchHit[] = this.chunks
         .filter((chunk) => {
           const doc = this.documents.find((d) => d.id === chunk.documentId);
           if (!doc || doc.status !== 'approved') return false;
-          if ((!isAdminActor || !options?.includeInternal) && isRestrictedBrandingDocument(doc)) {
+          if (!allowInternal && isRestrictedBrandingDocument(doc)) {
             return false;
           }
           if (options?.category && doc.category !== options.category) return false;
           if (chunk.tenantScope !== 'public') {
             if (chunk.tenantScope === 'ophireum_internal') {
-              if (!isAdminActor || !options?.includeInternal) return false;
-            } else if (chunk.tenantScope !== requestedTenant) {
+              if (!allowInternal) return false;
+            } else if (isAdminActor) {
+              if (requestedTenant !== 'ophireum_internal' && chunk.tenantScope !== requestedTenant) {
+                return false;
+              }
+              if (!allowInternal && chunk.tenantScope !== requestedTenant) {
+                return false;
+              }
+            } else if (isCustomerActor) {
+              if (
+                !requestedTenant ||
+                requestedTenant === 'public' ||
+                requestedTenant === 'ophireum_internal' ||
+                chunk.tenantScope !== requestedTenant
+              ) {
+                return false;
+              }
+            } else {
               return false;
             }
           }

@@ -268,9 +268,10 @@ test('Recovery 15.0 — Public asset hygiene, CI/CD release protection gates, an
 
   const deployYml = fs.readFileSync(path.join(ROOT, '.github/workflows/deploy-pages.yml'), 'utf8');
   assert.ok(deployYml.includes('node scripts/check-sql-security.mjs'));
+  assert.ok(deployYml.includes('postgres-live-integration:'));
   assert.ok(deployYml.includes('playwright-e2e:'));
-  assert.ok(deployYml.includes('needs: [verify, playwright-e2e]'));
-  assert.ok(deployYml.includes('needs: [verify, playwright-e2e, build]'));
+  assert.ok(deployYml.includes('needs: [verify, postgres-live-integration, playwright-e2e]'));
+  assert.ok(deployYml.includes('needs: [verify, postgres-live-integration, playwright-e2e, build]'));
   assert.ok(deployYml.includes('--project=webkit-desktop --project=tablet --retries=0'));
 
   // Non-destructive preservation of all 43 AI agents (25 Enterprise A00-A24 + 18 Innovation I01-I18) and 15 Innovation pages

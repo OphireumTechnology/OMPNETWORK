@@ -98,16 +98,19 @@ export function stripSqlCommentsPreservingLines(sql) {
   return out;
 }
 
+const UNCONDITIONAL_TAUTOLOGY =
+  '(?:\\(*\\s*(?:true|not\\s+false|1\\s*=\\s*1|\'t\'\\s*::\\s*bool(?:ean)?|true\\s*::\\s*bool(?:ean)?)\\s*\\)*|[^;\\n]*\\bOR\\s+\\(*\\s*(?:true|not\\s+false|1\\s*=\\s*1)\\s*\\)*)';
+
 const FORBIDDEN_RULES = [
   {
     id: 'RLS_PERMISSIVE_USING_TRUE',
-    label: 'Permissive RLS USING (true) policy',
-    regex: /\bUSING\s*\(\s*true\s*\)/gi,
+    label: 'Permissive unconditional RLS USING (...) policy',
+    regex: new RegExp(`\\bUSING\\s*\\(\\s*${UNCONDITIONAL_TAUTOLOGY}\\s*\\)`, 'gi'),
   },
   {
     id: 'RLS_PERMISSIVE_WITH_CHECK_TRUE',
-    label: 'Permissive RLS WITH CHECK (true) policy',
-    regex: /\bWITH\s+CHECK\s*\(\s*true\s*\)/gi,
+    label: 'Permissive unconditional RLS WITH CHECK (...) policy',
+    regex: new RegExp(`\\bWITH\\s+CHECK\\s*\\(\\s*${UNCONDITIONAL_TAUTOLOGY}\\s*\\)`, 'gi'),
   },
   {
     id: 'LIVE_PAYMENTS_ENABLED_TRUE',

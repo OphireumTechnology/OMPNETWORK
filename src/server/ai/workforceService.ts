@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
-import { CentralKnowledgeService } from './knowledgeService';
+import { CentralKnowledgeService, isAuthorizedInternalStaffRole } from './knowledgeService';
 import { PortalRepository } from '../portal/types';
 import { AdminRole, DatabaseRepository } from '../db/types';
 
@@ -770,11 +770,12 @@ export class EnterpriseAiWorkforceService {
     const now = () => new Date().toISOString();
 
     if (agent.allowedTools.includes('search_knowledge')) {
+      const staffAuthorized = isAuthorizedInternalStaffRole(actorRole);
       const kbHits = await this.knowledge.search(prompt, {
         limit: 4,
-        tenantScope,
-        actorRole,
-        includeInternal: true,
+        tenantScope: staffAuthorized ? tenantScope : 'public',
+        actorRole: staffAuthorized ? actorRole : 'public',
+        includeInternal: staffAuthorized,
       });
       for (const hit of kbHits) {
         citations.push(`${hit.documentTitle} (${hit.documentId.slice(0, 8)})`);

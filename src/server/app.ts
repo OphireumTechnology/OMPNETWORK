@@ -242,7 +242,7 @@ export function createApp(deps: AppDependencies = {}): {
 
   // Block direct unauthenticated public retrieval of INTERNAL_ONLY corporate branding assets & private directories
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (isRestrictedInternalBrandingPath(req.path)) {
+    if (isRestrictedInternalBrandingPath(req.originalUrl) || isRestrictedInternalBrandingPath(req.path)) {
       res.status(403).json({
         success: false,
         code: 'RESTRICTED_INTERNAL_DOCUMENT',

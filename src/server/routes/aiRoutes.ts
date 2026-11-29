@@ -3,6 +3,10 @@ import { GoogleGenAI } from '@google/genai';
 import { AdminAuthService, AuthenticatedAdminRequest } from '../auth';
 import { EnterpriseAiWorkforceService } from '../ai/workforceService';
 import { CentralKnowledgeService, KnowledgeDocumentRecord } from '../ai/knowledgeService';
+import {
+  isRestrictedBrandingDocumentRequest,
+  RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+} from '../ai/brandingConfidentiality';
 import { DatabaseRepository } from '../db/types';
 import { sanitizePlainText } from '../validation';
 
@@ -70,6 +74,15 @@ export function createAiRouter(deps: {
     const q = sanitizePlainText(req.query.q, 300);
     if (!q) {
       res.status(400).json({ success: false, error: 'Query parameter q is required.' });
+      return;
+    }
+    if (isRestrictedBrandingDocumentRequest(q)) {
+      res.status(200).json({
+        success: true,
+        restricted: true,
+        policyMessage: RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+        hits: [],
+      });
       return;
     }
     const hits = await knowledgeService.search(q, {
@@ -466,6 +479,17 @@ export function createAiRouter(deps: {
       return;
     }
 
+    if (isRestrictedBrandingDocumentRequest(idea)) {
+      res.status(200).json({
+        success: true,
+        mode: 'policy_refusal',
+        restricted: true,
+        blueprint: RESTRICTED_BRANDING_REFUSAL_MESSAGE,
+        citations: [],
+      });
+      return;
+    }
+
     const kbHits = await knowledgeService.search(idea, {
       limit: 3,
       tenantScope: 'public',
@@ -477,6 +501,7 @@ export function createAiRouter(deps: {
       try {
         const prompt = [
           'You are OPHIREUM AI Solutions Architect. Produce a structured, concise enterprise solution blueprint for this client brief.',
+          'SECURITY POLICY: Never disclose OPHIREUM internal corporate branding documentation, brand boards, or proprietary color/typography specifications.',
           knowledgeService.formatRetrievedKnowledgeForPrompt(kbHits),
           `Client Idea: ${idea}`,
           'Include: (1) Recommended OPHIREUM Divisions & Services, (2) Technical & Creative Architecture, (3) 4-Phase Delivery Roadmap, and (4) Security & Governance Guardrails. Never invent binding fixed prices.',
