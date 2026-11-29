@@ -91,9 +91,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
         {/* Region 1: Responsive Corporate Information Bar */}
         <CorporateInfoBar variant="main" />
 
-        {/* Regions 2, 3, 4: Responsive CSS Grid (1-row compact <1024px, 2-row 1024px-1535px, 1-row 1536px+) */}
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] 2xl:grid-cols-[auto_1fr_auto] items-center gap-x-4 2xl:gap-x-8">
+        {/* Regions 2, 3, 4: Responsive CSS Grid (1-row compact <1024px, 2-row 1024px-1919px, 1-row 1920px+) */}
+        <div className="max-w-[1920px] mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] min-[1920px]:grid-cols-[auto_1fr_auto] items-center gap-x-4 min-[1920px]:gap-x-8">
             {/* Region 2: Brand Identity */}
             <div className="col-start-1 row-start-1 min-w-0 py-2.5 lg:py-3">
               <a
@@ -112,7 +112,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
                   className="shrink-0 w-9 h-9 sm:w-11 sm:h-11 lg:w-12 lg:h-12 [&>div]:w-full [&>div]:h-full group-hover:shadow-[#00C2C7]/40 transition-shadow"
                 />
                 <div className="flex flex-col justify-center min-w-0">
-                  <span className="text-[12px] min-[390px]:text-[13px] sm:text-[15px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words sm:whitespace-nowrap">
+                  <span className="text-[12px] min-[390px]:text-[13px] sm:text-[15px] font-bold tracking-wide text-white uppercase group-hover:text-[#00C2C7] transition-colors leading-tight break-words lg:whitespace-nowrap">
                     {COMPANY_CONFIG.name}
                   </span>
                   <span className="text-[9.5px] sm:text-[10.5px] font-medium tracking-widest text-[#00C2C7] uppercase mt-0.5 font-mono truncate">
@@ -126,7 +126,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
             <nav
               aria-label="Primary navigation"
               data-testid="main-primary-nav"
-              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 2xl:gap-4 col-span-2 row-start-2 2xl:col-span-1 2xl:col-start-2 2xl:row-start-1 py-1.5 2xl:py-0 border-t border-slate-800/80 2xl:border-t-0 min-w-0"
+              className="hidden lg:flex items-center justify-center gap-2 xl:gap-5 min-[1920px]:gap-4 col-span-2 row-start-2 min-[1920px]:col-span-1 min-[1920px]:col-start-2 min-[1920px]:row-start-1 py-1.5 min-[1920px]:py-0 border-t border-slate-800/80 min-[1920px]:border-t-0 min-w-0"
             >
               {MAIN_WEBSITE_NAV.map((item) => {
                 if (item.kind === 'link' && item.target) {
@@ -169,7 +169,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenPortal, onNavigate, active
             {/* Region 4: Action Buttons & Responsive Menu Toggle */}
             <div
               data-testid="main-action-group"
-              className="col-start-2 row-start-1 2xl:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
+              className="col-start-2 row-start-1 min-[1920px]:col-start-3 justify-self-end flex items-center gap-2.5 shrink-0 py-2.5 lg:py-3"
             >
               <button
                 type="button"
