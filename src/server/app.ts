@@ -2440,6 +2440,7 @@ Tone & Voice Rules:
     createPortalRouter({
       repo: portalRepo,
       signingSecret: deps.sessionSecret,
+      emailService,
     })
   );
 

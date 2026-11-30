@@ -60,6 +60,7 @@ jobs:
             exit 1
           fi
           node scripts/check-sql-security.mjs
+          npm run verify:railway-env
           if [ -f bun.lock ] || [ -f bun.lockb ]; then
             echo "Forbidden Bun lockfile (bun.lock/bun.lockb) detected! Repository standardizes on npm + package-lock.json to avoid Railpack builder conflicts."
             exit 1
@@ -192,3 +193,33 @@ jobs:
             test-results/**/*.json
             test-results/**/error-context.md
           if-no-files-found: ignore
+
+  docker-railway-build:
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Build Dockerfile.railway production image
+        run: docker build -f Dockerfile.railway -t ophireum-network:ci-railway .
+
+      - name: Verify container startup and /healthz + /api/health responses
+        run: |
+          docker run -d --name ophireum-smoke -p 3099:3000 \
+            -e NODE_ENV=production \
+            -e ALLOW_LOCAL_PROD_FALLBACK=true \
+            -e ADMIN_SESSION_SECRET=ci_container_smoke_session_secret_32_chars_min \
+            -e PORTAL_SIGNING_SECRET=ci_container_smoke_portal_secret_32_chars_min \
+            -e MFA_ENCRYPTION_KEY=ci_container_smoke_mfa_key_32_chars_minimum_ok \
+            ophireum-network:ci-railway
+          trap 'docker logs ophireum-smoke || true; docker rm -f ophireum-smoke || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3099/healthz && curl -fsS http://127.0.0.1:3099/api/health; then
+              echo "Dockerfile.railway container health verified."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Dockerfile.railway container failed healthcheck."
+          exit 1

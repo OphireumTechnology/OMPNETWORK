@@ -976,6 +976,28 @@ export class SupabasePortalRepository extends LocalPortalRepository implements P
     return project;
   }
 
+  override async adminAssignProject(input: {
+    projectId: string;
+    assignedCoordinator: string;
+    assignedTeam: string;
+    actor: string;
+    note?: string;
+  }): Promise<ProjectRecord | null> {
+    const project = await super.adminAssignProject(input);
+    if (!project) return null;
+    const res = await this.supabase
+      .from('projects')
+      .update({
+        assigned_coordinator: project.assignedCoordinator,
+        assigned_team: project.assignedTeam,
+        approval_history: project.approvalHistory,
+        updated_at: project.updatedAt,
+      })
+      .eq('id', input.projectId);
+    this.assertOk('adminAssignProject:projects.update', res);
+    return project;
+  }
+
   override async adminReplySupportTicket(
     ticketId: string,
     senderName: string,

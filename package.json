@@ -27,6 +27,7 @@
     "smoke:prod": "node scripts/prod-smoke-check.mjs",
     "security:sql": "node scripts/check-sql-security.mjs",
     "sbom": "node scripts/generate-release-manifest.mjs",
+    "verify:railway-env": "node scripts/verify-railway-env.mjs",
     "test:e2e": "playwright test",
     "test:e2e:list": "playwright test --list"
   },

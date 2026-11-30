@@ -2051,4 +2051,94 @@ export class PostgresPortalRepository implements PortalRepository {
       secondaryKey: project.id,
     });
   }
+
+  async adminGetProjectDetail(projectId: string) {
+    const project = await this.getDomainRecord<ProjectRecord>('project', projectId);
+    if (!project) return null;
+    return this.getProjectDetail(project.userId, projectId);
+  }
+
+  async adminAssignProject(input: {
+    projectId: string;
+    assignedCoordinator: string;
+    assignedTeam: string;
+    actor: string;
+    note?: string;
+  }): Promise<ProjectRecord | null> {
+    const project = await this.getDomainRecord<ProjectRecord>('project', input.projectId);
+    if (!project) return null;
+    const now = new Date().toISOString();
+    const updated: ProjectRecord = {
+      ...project,
+      assignedCoordinator: input.assignedCoordinator.trim(),
+      assignedTeam: input.assignedTeam.trim(),
+      approvalHistory: [
+        ...project.approvalHistory,
+        {
+          action: 'production_assigned',
+          actor: input.actor,
+          note:
+            input.note?.trim() ||
+            `Assigned to ${input.assignedCoordinator.trim()} (${input.assignedTeam.trim()})`,
+          timestamp: now,
+        },
+      ],
+      updatedAt: now,
+    };
+    const saved = await this.putDomainRecord('project', project.id, updated, { userId: project.userId });
+    await this.addNotification({
+      userId: project.userId,
+      type: 'project_update',
+      title: `Production Team Assigned — ${project.referenceNumber}`,
+      body: `${updated.assignedCoordinator} (${updated.assignedTeam}) is now assigned to your project.`,
+      linkPath: `/portal/projects/${project.id}`,
+    });
+    return saved;
+  }
+
+  async adminUpdateRevisionStatus(input: {
+    projectId: string;
+    revisionId: string;
+    status: RevisionRequestRecord['status'];
+    teamResponse?: string;
+    actor: string;
+  }): Promise<RevisionRequestRecord | null> {
+    const project = await this.getDomainRecord<ProjectRecord>('project', input.projectId);
+    if (!project) return null;
+    const revision = await this.getDomainRecord<RevisionRequestRecord>('revision_request', input.revisionId);
+    if (!revision || revision.projectId !== project.id) return null;
+    const now = new Date().toISOString();
+    const updatedRev: RevisionRequestRecord = {
+      ...revision,
+      status: input.status,
+      teamResponse: input.teamResponse !== undefined ? input.teamResponse.trim() : revision.teamResponse,
+      updatedAt: now,
+    };
+    await this.putDomainRecord('revision_request', revision.id, updatedRev, {
+      userId: project.userId,
+      secondaryKey: project.id,
+    });
+    const updatedProject: ProjectRecord = {
+      ...project,
+      approvalHistory: [
+        ...project.approvalHistory,
+        {
+          action: `revision_${input.status}`,
+          actor: input.actor,
+          note: input.teamResponse?.trim() || `Revision ${revision.revisionNumber} marked ${input.status}`,
+          timestamp: now,
+        },
+      ],
+      updatedAt: now,
+    };
+    await this.putDomainRecord('project', project.id, updatedProject, { userId: project.userId });
+    await this.addNotification({
+      userId: project.userId,
+      type: 'project_update',
+      title: `Revision ${revision.revisionNumber} Updated`,
+      body: `Status changed to ${input.status.replace(/_/g, ' ')}. ${updatedRev.teamResponse || ''}`.trim(),
+      linkPath: `/portal/projects/${project.id}`,
+    });
+    return updatedRev;
+  }
 }

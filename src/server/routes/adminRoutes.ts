@@ -6,7 +6,13 @@ import {
   buildAdminSessionCookieHeader,
 } from '../auth';
 import { DatabaseRepository, SolutionRequestRecord } from '../db/types';
-import { OrderStatus, PortalRepository, ProjectStage, SupportTicketStatus } from '../portal/types';
+import {
+  OrderStatus,
+  PortalRepository,
+  ProjectStage,
+  RevisionRequestRecord,
+  SupportTicketStatus,
+} from '../portal/types';
 import { PaymentGatewayRegistry } from '../portal/payments/paymentAdapters';
 import {
   createMakerCheckerApproval,
@@ -656,6 +662,71 @@ export function createAdminCommandRouter(deps: {
     }
   );
 
+  router.get(
+    '/projects/:projectId',
+    deps.authService.requirePermission('projects.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.projectId, 80);
+      const detail = deps.portalRepo.adminGetProjectDetail
+        ? await deps.portalRepo.adminGetProjectDetail(projectId)
+        : null;
+      if (!detail) {
+        res.status(404).json({ success: false, error: 'Project not found.' });
+        return;
+      }
+      res.json({ success: true, ...detail });
+    }
+  );
+
+  router.patch(
+    '/projects/:projectId/assignment',
+    deps.authService.requirePermission('projects.write'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.projectId, 80);
+      const assignedCoordinator = sanitizePlainText(req.body?.assignedCoordinator, 120);
+      const assignedTeam = sanitizePlainText(req.body?.assignedTeam, 120);
+      const note = sanitizePlainText(req.body?.note, 400);
+      if (!assignedCoordinator || !assignedTeam) {
+        res.status(400).json({
+          success: false,
+          error: 'Both assignedCoordinator and assignedTeam are required.',
+        });
+        return;
+      }
+      const updated = deps.portalRepo.adminAssignProject
+        ? await deps.portalRepo.adminAssignProject({
+            projectId,
+            assignedCoordinator,
+            assignedTeam,
+            actor: req.adminUser!.email,
+            note,
+          })
+        : null;
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Project not found.' });
+        return;
+      }
+      await audit(req, 'admin_assign_project', 'projects', projectId, {
+        assignedCoordinator,
+        assignedTeam,
+        note,
+      });
+      const client = await deps.portalRepo.findUserById(updated.userId).catch(() => null);
+      if (client) {
+        await deps.emailService
+          .enqueueAndSendProjectUpdateEmail({
+            projectReference: updated.referenceNumber,
+            projectTitle: updated.title,
+            newStage: `Assigned to ${assignedCoordinator} (${assignedTeam})`,
+            recipientEmail: client.email,
+            correlationId: req.correlationId,
+          })
+          .catch(() => undefined);
+      }
+      res.json({ success: true, project: updated });
+    }
+  );
+
   router.patch(
     '/projects/:projectId/stage',
     deps.authService.requirePermission('projects.write'),
@@ -671,7 +742,52 @@ export function createAdminCommandRouter(deps: {
         return;
       }
       await audit(req, 'admin_update_project_stage', 'projects', projectId, { stage, note });
+      const client = await deps.portalRepo.findUserById(updated.userId).catch(() => null);
+      if (client) {
+        await deps.emailService
+          .enqueueAndSendProjectUpdateEmail({
+            projectReference: updated.referenceNumber,
+            projectTitle: updated.title,
+            newStage: stage,
+            recipientEmail: client.email,
+            correlationId: req.correlationId,
+          })
+          .catch(() => undefined);
+      }
       res.json({ success: true, project: updated });
+    }
+  );
+
+  router.patch(
+    '/projects/:projectId/revisions/:revisionId',
+    deps.authService.requirePermission('projects.write'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.projectId, 80);
+      const revisionId = sanitizePlainText(req.params.revisionId, 80);
+      const status = sanitizePlainText(req.body?.status, 30) as RevisionRequestRecord['status'];
+      const teamResponse = sanitizePlainText(req.body?.teamResponse, 1500);
+      if (!['submitted', 'in_review', 'in_progress', 'completed', 'declined'].includes(status)) {
+        res.status(400).json({ success: false, error: 'Invalid revision status.' });
+        return;
+      }
+      const updated = deps.portalRepo.adminUpdateRevisionStatus
+        ? await deps.portalRepo.adminUpdateRevisionStatus({
+            projectId,
+            revisionId,
+            status,
+            teamResponse,
+            actor: req.adminUser!.email,
+          })
+        : null;
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Project or revision request not found.' });
+        return;
+      }
+      await audit(req, 'admin_update_revision_status', 'revision_requests', revisionId, {
+        projectId,
+        status,
+      });
+      res.json({ success: true, revision: updated });
     }
   );
 
@@ -701,6 +817,20 @@ export function createAdminCommandRouter(deps: {
         return;
       }
       await audit(req, 'admin_upload_deliverable', 'project_deliverables', deliverable.id, { projectId, title });
+      const client = await deps.portalRepo.findUserById(deliverable.userId).catch(() => null);
+      const detail = deps.portalRepo.adminGetProjectDetail
+        ? await deps.portalRepo.adminGetProjectDetail(projectId).catch(() => null)
+        : null;
+      if (client) {
+        await deps.emailService
+          .enqueueAndSendDeliverableReadyEmail({
+            projectReference: detail?.project.referenceNumber || projectId,
+            deliverableTitle: deliverable.title,
+            recipientEmail: client.email,
+            correlationId: req.correlationId,
+          })
+          .catch(() => undefined);
+      }
       res.status(201).json({ success: true, deliverable });
     }
   );
@@ -794,6 +924,18 @@ export function createAdminCommandRouter(deps: {
         return;
       }
       await audit(req, 'admin_reply_support_ticket', 'support_tickets', ticketId, { nextStatus: updated.status });
+      const client = await deps.portalRepo.findUserById(updated.userId).catch(() => null);
+      if (client) {
+        await deps.emailService
+          .enqueueAndSendSupportTicketReplyEmail({
+            ticketNumber: updated.ticketNumber,
+            subject: updated.subject,
+            replyPreview: body,
+            recipientEmail: client.email,
+            correlationId: req.correlationId,
+          })
+          .catch(() => undefined);
+      }
       res.json({ success: true, ticket: updated });
     }
   );

@@ -2377,4 +2377,96 @@ export class LocalPortalRepository implements PortalRepository {
     this.persist();
     return deliverable;
   }
+
+  async adminGetProjectDetail(projectId: string) {
+    const project = this.state.projects.find((p) => p.id === projectId);
+    if (!project) return null;
+    return {
+      project,
+      milestones: this.state.milestones
+        .filter((m) => m.projectId === projectId)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+      messages: this.state.projectMessages
+        .filter((m) => m.projectId === projectId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+      attachments: this.state.attachments
+        .filter((a) => a.projectId === projectId)
+        .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)),
+      deliverables: this.state.deliverables
+        .filter((d) => d.projectId === projectId)
+        .sort((a, b) => b.version - a.version),
+      revisions: this.state.revisions
+        .filter((r) => r.projectId === projectId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    };
+  }
+
+  async adminAssignProject(input: {
+    projectId: string;
+    assignedCoordinator: string;
+    assignedTeam: string;
+    actor: string;
+    note?: string;
+  }): Promise<ProjectRecord | null> {
+    const project = this.state.projects.find((p) => p.id === input.projectId);
+    if (!project) return null;
+    const ts = this.now();
+    project.assignedCoordinator = input.assignedCoordinator.trim();
+    project.assignedTeam = input.assignedTeam.trim();
+    project.approvalHistory.push({
+      action: 'production_assigned',
+      actor: input.actor,
+      note:
+        input.note?.trim() ||
+        `Assigned to ${project.assignedCoordinator} (${project.assignedTeam})`,
+      timestamp: ts,
+    });
+    project.updatedAt = ts;
+    await this.addNotification({
+      userId: project.userId,
+      type: 'project_update',
+      title: `Production Team Assigned — ${project.referenceNumber}`,
+      body: `${project.assignedCoordinator} (${project.assignedTeam}) is now assigned to your project.`,
+      linkPath: `/portal/projects/${project.id}`,
+    });
+    this.persist();
+    return project;
+  }
+
+  async adminUpdateRevisionStatus(input: {
+    projectId: string;
+    revisionId: string;
+    status: RevisionRequestRecord['status'];
+    teamResponse?: string;
+    actor: string;
+  }): Promise<RevisionRequestRecord | null> {
+    const project = this.state.projects.find((p) => p.id === input.projectId);
+    if (!project) return null;
+    const revision = this.state.revisions.find(
+      (r) => r.id === input.revisionId && r.projectId === input.projectId
+    );
+    if (!revision) return null;
+    const ts = this.now();
+    revision.status = input.status;
+    if (input.teamResponse !== undefined) {
+      revision.teamResponse = input.teamResponse.trim();
+    }
+    revision.updatedAt = ts;
+    project.approvalHistory.push({
+      action: `revision_${input.status}`,
+      actor: input.actor,
+      note: input.teamResponse?.trim() || `Revision ${revision.revisionNumber} marked ${input.status}`,
+      timestamp: ts,
+    });
+    project.updatedAt = ts;
+    await this.addNotification({
+      userId: project.userId,
+      type: 'project_update',
+      title: `Revision ${revision.revisionNumber} Updated`,
+      body: `Status changed to ${input.status.replace(/_/g, ' ')}. ${revision.teamResponse || ''}`.trim(),
+      linkPath: `/portal/projects/${project.id}`,
+    });
+    this.persist();
+    return revision;
+  }
 }

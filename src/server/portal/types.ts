@@ -846,6 +846,28 @@ export interface PortalRepository {
     fileId: string;
     actor: string;
   }): Promise<ProjectDeliverableRecord | null>;
+  adminGetProjectDetail?(projectId: string): Promise<{
+    project: ProjectRecord;
+    milestones: ProjectMilestoneRecord[];
+    messages: ProjectMessageRecord[];
+    attachments: ProjectAttachmentRecord[];
+    deliverables: ProjectDeliverableRecord[];
+    revisions: RevisionRequestRecord[];
+  } | null>;
+  adminAssignProject?(input: {
+    projectId: string;
+    assignedCoordinator: string;
+    assignedTeam: string;
+    actor: string;
+    note?: string;
+  }): Promise<ProjectRecord | null>;
+  adminUpdateRevisionStatus?(input: {
+    projectId: string;
+    revisionId: string;
+    status: RevisionRequestRecord['status'];
+    teamResponse?: string;
+    actor: string;
+  }): Promise<RevisionRequestRecord | null>;
 }
 
 export const USD_TO_PHP_REFERENCE_RATE = 58;

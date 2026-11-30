@@ -12,6 +12,7 @@ import {
 } from './types';
 import { PaymentGatewayRegistry } from './payments/paymentAdapters';
 import { recordPaymentReconciliationException } from './payments/financialGovernance';
+import { TransactionalEmailService } from '../services/emailService';
 import { logStructured } from '../logger';
 
 export interface PortalAuthenticatedRequest extends Request {
@@ -168,9 +169,11 @@ export function createPortalRouter(options: {
   repo: PortalRepository;
   paymentRegistry?: PaymentGatewayRegistry;
   signingSecret?: string;
+  emailService?: TransactionalEmailService;
 }): Router {
   const router = Router();
   const repo = options.repo;
+  const emailService = options.emailService;
   const paymentRegistry = options.paymentRegistry || new PaymentGatewayRegistry();
   const configuredSigningSecret = (
     options.signingSecret ||
@@ -441,6 +444,16 @@ export function createPortalRouter(options: {
     });
 
     setPortalSessionCookie(res, rawSessionToken);
+    if (emailService) {
+      await emailService
+        .enqueueAndSendRegistrationVerificationEmail({
+          userId: user.id,
+          email: user.email,
+          fullName: `${firstName} ${lastName}`.trim() || firstName,
+          verificationToken,
+        })
+        .catch(() => undefined);
+    }
     logStructured('info', 'portal_client_registered', { userId: user.id, mode: repo.mode });
 
     res.status(201).json({
@@ -540,6 +553,17 @@ export function createPortalRouter(options: {
     const token = crypto.randomBytes(24).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     await repo.setVerificationToken(user.id, sha256Hex(token), expiresAt);
+    if (emailService) {
+      const prof = await repo.getProfile(user.id).catch(() => null);
+      await emailService
+        .enqueueAndSendRegistrationVerificationEmail({
+          userId: user.id,
+          email: user.email,
+          fullName: prof ? `${prof.firstName} ${prof.lastName}`.trim() : user.email,
+          verificationToken: token,
+        })
+        .catch(() => undefined);
+    }
     res.status(200).json({
       success: true,
       message: 'A new verification link has been issued.',
@@ -565,6 +589,15 @@ export function createPortalRouter(options: {
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       await repo.setResetToken(user.id, sha256Hex(token), expiresAt);
       devResetToken = token;
+      if (emailService) {
+        await emailService
+          .enqueueAndSendPasswordResetEmail({
+            userId: user.id,
+            email: user.email,
+            resetToken: token,
+          })
+          .catch(() => undefined);
+      }
     }
     // Uniform response to prevent account enumeration
     res.status(200).json({
@@ -701,6 +734,23 @@ export function createPortalRouter(options: {
           error: reason,
         });
         return;
+      }
+      if (
+        emailService &&
+        !outcome.deduplicated &&
+        verified.status === 'paid' &&
+        outcome.order &&
+        outcome.ophireumPaymentReference
+      ) {
+        await emailService
+          .enqueueAndSendPaymentReceiptEmail({
+            paymentReference: outcome.ophireumPaymentReference,
+            orderNumber: outcome.order.orderNumber,
+            recipientEmail: outcome.order.billingDetails.email,
+            currency: outcome.order.currency,
+            amountMinor: outcome.order.totalMinor,
+          })
+          .catch(() => undefined);
       }
       res.status(200).json({
         success: true,
@@ -1180,6 +1230,18 @@ export function createPortalRouter(options: {
       idempotencyKey: payment.idempotencyKey,
       returnUrl: `/portal/orders/${order.id}`,
     });
+
+    if (emailService) {
+      await emailService
+        .enqueueAndSendOrderConfirmationEmail({
+          orderNumber: order.orderNumber,
+          recipientEmail: email,
+          currency: order.currency,
+          totalMinor: order.totalMinor,
+          paymentStatus: order.paymentStatus,
+        })
+        .catch(() => undefined);
+    }
 
     res.status(201).json({
       success: true,
