@@ -825,6 +825,8 @@ export class AIVoiceService {
       }
     }
 
+    if (this.isStaleSession(gen) || this.captureAudioContext !== ctx) return;
+
     // Legacy ScriptProcessorNode fallback for older browsers or stalled AudioWorklet threads
     if (typeof ctx.createScriptProcessor === 'function') {
       try {
