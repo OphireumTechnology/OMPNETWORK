@@ -475,10 +475,7 @@ export class AIVoiceService {
           if (initialState === 'suspended' || initialState === 'interrupted') {
             await this.resumeAudioContextSafely(captureCtx, 400);
           }
-          if (this.isStaleSession(gen)) {
-            this.cleanupAudioContextNodesOnly();
-            return false;
-          }
+          if (this.isStaleSession(gen)) return false;
 
           if ((captureCtx.state as string) !== 'closed') {
             const source = captureCtx.createMediaStreamSource(stream);
@@ -495,11 +492,13 @@ export class AIVoiceService {
             }
           }
         } catch {
+          if (this.isStaleSession(gen)) return false;
           // Clean up partial AudioContext resources while preserving the authorized MediaStream
           this.cleanupAudioContextNodesOnly();
         }
       }
 
+      if (this.isStaleSession(gen)) return false;
       this.setLifecycleState('CONNECTING');
 
       // Negotiate voice session & continuity metadata over HTTP first

@@ -208,11 +208,24 @@ jobs:
       - name: Build Dockerfile.railway production image
         run: docker build -f Dockerfile.railway -t ophireum-network:ci-railway .
 
+      - name: Verify production container rejects missing persistence credentials
+        run: |
+          set +e
+          timeout 20s docker run --rm --name ophireum-failclosed -e NODE_ENV=production ophireum-network:ci-railway > /tmp/ophireum-failclosed.log 2>&1
+          status=$?
+          set -e
+          docker rm -f ophireum-failclosed >/dev/null 2>&1 || true
+          cat /tmp/ophireum-failclosed.log
+          test "$status" -ne 0 && test "$status" -ne 124 && test "$status" -ne 125 && test "$status" -ne 126 && test "$status" -ne 127
+          grep -Ei 'server_boot_failed' /tmp/ophireum-failclosed.log
+          grep -Ei 'SUPABASE|persistence|required' /tmp/ophireum-failclosed.log
+
       - name: Verify container startup and /healthz + /api/health responses
         run: |
+          # Match the existing compiled smoke test's isolated non-production runtime.
           docker run -d --name ophireum-smoke -p 3099:3000 \
-            -e NODE_ENV=production \
-            -e ALLOW_LOCAL_PROD_FALLBACK=true \
+            -e NODE_ENV=staging_smoke \
+            -e PORT=3000 \
             -e ADMIN_SESSION_SECRET=ci_container_smoke_session_secret_32_chars_min \
             -e PORTAL_SIGNING_SECRET=ci_container_smoke_portal_secret_32_chars_min \
             -e MFA_ENCRYPTION_KEY=ci_container_smoke_mfa_key_32_chars_minimum_ok \

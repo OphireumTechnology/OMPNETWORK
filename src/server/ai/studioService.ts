@@ -154,63 +154,41 @@ export class MultimediaStudioService {
   ) {}
 
   private async persistProject(project: StudioProductionProject): Promise<void> {
-    this.localProjects.set(project.id, project);
-    if (!this.postgresPool?.isConfigured) return;
-    try {
+    if (this.postgresPool?.isConfigured) {
       await this.postgresPool.query(
-        `INSERT INTO public.portal_domain_records (namespace, record_key, payload, updated_at)
+        `INSERT INTO public.portal_domain_records (domain, record_id, payload, updated_at)
          VALUES ($1, $2, $3::jsonb, NOW())
-         ON CONFLICT (namespace, record_key)
+         ON CONFLICT (domain, record_id)
          DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
         [DOMAIN_NAMESPACE, project.id, JSON.stringify(project)]
       );
-    } catch {
-      // Fallback cache preserves consistency if optional table is unavailable in lightweight unit tests
+      return;
     }
+    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
+    this.localProjects.set(project.id, project);
   }
 
   public async listProjects(): Promise<StudioProductionProject[]> {
     if (this.postgresPool?.isConfigured) {
-      try {
-        const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
-          `SELECT payload FROM public.portal_domain_records
-           WHERE namespace = $1
-           ORDER BY updated_at DESC
-           LIMIT 100`,
-          [DOMAIN_NAMESPACE]
-        );
-        if (rows.length > 0) {
-          for (const row of rows) {
-            if (row.payload?.id) this.localProjects.set(row.payload.id, row.payload);
-          }
-          return rows.map((r) => r.payload);
-        }
-      } catch {
-        // Fall through to local map
-      }
+      const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
+        `SELECT payload FROM public.portal_domain_records WHERE domain = $1 ORDER BY updated_at DESC LIMIT 100`,
+        [DOMAIN_NAMESPACE]
+      );
+      return rows.map((r) => r.payload);
     }
-    return Array.from(this.localProjects.values()).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
+    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
+    return Array.from(this.localProjects.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   public async getProject(id: string): Promise<StudioProductionProject | null> {
     if (this.postgresPool?.isConfigured) {
-      try {
-        const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
-          `SELECT payload FROM public.portal_domain_records
-           WHERE namespace = $1 AND record_key = $2
-           LIMIT 1`,
-          [DOMAIN_NAMESPACE, id]
-        );
-        if (rows[0]?.payload) {
-          this.localProjects.set(id, rows[0].payload);
-          return rows[0].payload;
-        }
-      } catch {
-        // Fall through
-      }
+      const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
+        `SELECT payload FROM public.portal_domain_records WHERE domain = $1 AND record_id = $2 LIMIT 1`,
+        [DOMAIN_NAMESPACE, id]
+      );
+      return rows[0]?.payload ?? null;
     }
+    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
     return this.localProjects.get(id) || null;
   }
 

@@ -700,7 +700,8 @@ export function createApp(deps: AppDependencies = {}): {
       }
     }
 
-    const ready = !runtimeLifecycle.isDraining && dbPing.ok;
+    const ready = !runtimeLifecycle.isDraining && dbPing.ok &&
+      (activeDbProvider !== 'postgres' || (migrationCheck.verified && migrationCheck.complete));
     const status = runtimeLifecycle.isDraining
       ? 'temporarily_unavailable'
       : ready
