@@ -15,9 +15,11 @@ import {
   isRestrictedBrandingDocumentRequest,
   RESTRICTED_BRANDING_REFUSAL_MESSAGE,
 } from './brandingConfidentiality';
+import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from './providerGovernance';
 
-export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+export const GEMINI_LIVE_MODEL = SUPPORTED_GEMINI_MODELS.liveVoice;
 export const GEMINI_LIVE_VOICE_NAME = 'Zephyr';
+const LIVE_CONNECT_TIMEOUT_MS = 10_000;
 
 interface ClientLiveControlMessage {
   type:
@@ -43,6 +45,7 @@ export interface LiveVoiceGatewayDeps {
   aiClient: GoogleGenAI | null;
   conversationStore: AiConversationStore;
   toolExecutor: ReceptionistToolExecutor;
+  aiGovernance?: AiProviderGovernanceService;
   resolveCustomerUser?: (bearerToken: string) => Promise<{ id: string; email: string } | null>;
   allowedOrigins?: string[];
 }
@@ -122,6 +125,7 @@ export function attachLiveVoiceGateway(
     let authUser: { id: string; email: string } | null = null;
     let isMuted = false;
     let closed = false;
+    let sessionGeneration = 0;
     let inputChunksCount = 0;
     let outputChunksCount = 0;
     let interruptionCount = 0;
@@ -181,8 +185,34 @@ export function attachLiveVoiceGateway(
     };
 
     const handleStart = async (msg: ClientLiveControlMessage) => {
+      const startGen = ++sessionGeneration;
+      // Clean up any prior upstream live session on restart so previous sessions cannot collide
+      if (liveSession) {
+        await cleanupLive('restarted');
+      }
+      if (closed || startGen !== sessionGeneration) return;
+
+      if (deps.aiGovernance) {
+        const govCheck = await deps.aiGovernance.reserveExecutionDurable({
+          agentCode: 'A01',
+          estimatedTokens: 1024,
+          estimatedCostUsd: 0.005,
+        });
+        if (!govCheck.allowed) {
+          sendJson({
+            type: 'error',
+            code: govCheck.code || 'AI_GOVERNANCE_BLOCKED',
+            message: govCheck.reason || 'Live AI voice is currently restricted by AI governance policy.',
+            recoverable: false,
+          });
+          return;
+        }
+        await govCheck.release('live_session_admission_checked');
+      }
+
       activeLanguage = msg.language === 'fil-PH' ? 'fil-PH' : 'en-US';
       authUser = await resolveAuthFromReq();
+      if (closed || startGen !== sessionGeneration) return;
 
       const sessionResult = await deps.conversationStore.createOrResumeSession({
         sessionKey: msg.sessionId,
@@ -251,7 +281,8 @@ export function attachLiveVoiceGateway(
           ? `${buildLiveReceptionistInstruction(activeLanguage)}\n\nRECENT CONVERSATION CONTEXT:\n${recentHistorySummary}`
           : buildLiveReceptionistInstruction(activeLanguage);
 
-        liveSession = await deps.aiClient.live.connect({
+        let connectTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        const connectPromise = deps.aiClient.live.connect({
           model: GEMINI_LIVE_MODEL,
           config: {
             responseModalities: [Modality.AUDIO],
@@ -269,6 +300,7 @@ export function attachLiveVoiceGateway(
           },
           callbacks: {
             onopen: () => {
+              if (closed || startGen !== sessionGeneration) return;
               sendJson({
                 type: 'session_ready',
                 sessionId: activeSessionKey,
@@ -284,9 +316,11 @@ export function attachLiveVoiceGateway(
               });
             },
             onmessage: (serverMsg: any) => {
+              if (closed || startGen !== sessionGeneration) return;
               void handleGeminiLiveServerMessage(serverMsg);
             },
             onerror: (err: any) => {
+              if (closed || startGen !== sessionGeneration) return;
               logStructured('warn', 'gemini_live_ws_error', {
                 correlationId,
                 sessionId: activeSessionKey,
@@ -300,12 +334,50 @@ export function attachLiveVoiceGateway(
               });
             },
             onclose: () => {
-              if (!closed) {
+              if (!closed && startGen === sessionGeneration) {
                 sendJson({ type: 'upstream_closed', recoverable: true });
               }
             },
           },
         });
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          connectTimeoutHandle = setTimeout(
+            () => reject(new Error('Gemini Live upstream connection timed out.')),
+            LIVE_CONNECT_TIMEOUT_MS
+          );
+        });
+
+        let connectedSession: any;
+        try {
+          connectedSession = await Promise.race([connectPromise, timeoutPromise]);
+        } catch (raceErr) {
+          // If connectPromise later resolves after timeout/close, immediately close it so no upstream handle leaks
+          void connectPromise
+            .then((lateSession: any) => {
+              try {
+                lateSession?.close?.();
+              } catch {
+                // ignore
+              }
+            })
+            .catch(() => undefined);
+          throw raceErr;
+        } finally {
+          if (connectTimeoutHandle) {
+            clearTimeout(connectTimeoutHandle);
+          }
+        }
+
+        if (closed || startGen !== sessionGeneration) {
+          try {
+            connectedSession?.close?.();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        liveSession = connectedSession;
       } catch (err: any) {
         logStructured('warn', 'gemini_live_connect_failed', {
           correlationId,

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import type { AdminRole, DatabaseRepository } from '../db/types';
 import { CentralKnowledgeService, isAuthorizedInternalStaffRole } from '../ai/knowledgeService';
+import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from '../ai/providerGovernance';
 import type { InnovationRepository } from './innovationRepository';
 import {
   AgentExecutionMode,
@@ -27,7 +28,7 @@ const FINANCE_AND_EXEC: AdminRole[] = ['super_admin', 'admin', 'finance_officer'
 const RESEARCH_AND_DEV: AdminRole[] = ['super_admin', 'admin', 'operations_manager', 'developer', 'project_manager'];
 const COMPLIANCE_AND_AUDIT: AdminRole[] = ['super_admin', 'admin', 'operations_manager', 'auditor', 'finance_officer'];
 
-export const INNOVATION_AGENT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
+export const INNOVATION_AGENT_MODEL = SUPPORTED_GEMINI_MODELS.textPrimary;
 export const INNOVATION_AGENT_VERSION = '2.0.0';
 
 export const INNOVATION_AI_AGENTS: InnovationAgentDefinition[] = [
@@ -398,6 +399,7 @@ export class InnovationAgentService {
   private readonly db: DatabaseRepository;
   private readonly aiClient: GoogleGenAI | null;
   private readonly providerTimeoutMs: number;
+  private readonly aiGovernance?: AiProviderGovernanceService;
 
   constructor(deps: {
     repo: InnovationRepository;
@@ -405,12 +407,14 @@ export class InnovationAgentService {
     db: DatabaseRepository;
     aiClient?: GoogleGenAI | null;
     providerTimeoutMs?: number;
+    aiGovernance?: AiProviderGovernanceService;
   }) {
     this.repo = deps.repo;
     this.knowledgeService = deps.knowledgeService;
     this.db = deps.db;
     this.aiClient = deps.aiClient ?? null;
     this.providerTimeoutMs = deps.providerTimeoutMs ?? 15000;
+    this.aiGovernance = deps.aiGovernance;
   }
 
   get hasLiveAiProvider(): boolean {
@@ -1041,84 +1045,123 @@ export class InnovationAgentService {
       return { execution: pending };
     }
 
-    const { toolCalls, citations, findings } = await this.runAuthorizedTools(
-      agent,
-      cleanPrompt,
-      input.actorRole,
-      input.context
-    );
-    const synthesis = await this.synthesizeOutput(
-      agent,
-      cleanPrompt,
-      findings,
-      citations,
-      Boolean(input.requireLiveProvider)
-    );
-
-    if (synthesis.providerUnavailable) {
-      return {
-        error: 'PROVIDER_UNAVAILABLE: Live AI provider is required for this execution but is currently unavailable.',
-        statusCode: 503,
-      };
+    let reservation: Awaited<ReturnType<AiProviderGovernanceService['reserveExecutionDurable']>> | null = null;
+    if (this.aiGovernance) {
+      const estTokens = Math.max(256, Math.ceil(cleanPrompt.length / 4) + 512);
+      const estCost = this.aiClient ? Number(((estTokens / 1000) * 0.0005).toFixed(6)) : 0;
+      reservation = await this.aiGovernance.reserveExecutionDurable({
+        agentCode: agent.code,
+        tenantKey: tenantScope,
+        estimatedTokens: estTokens,
+        estimatedCostUsd: estCost,
+      });
+      if (!reservation.allowed) {
+        const statusCode =
+          reservation.code === 'AI_EMERGENCY_SUSPENDED' || reservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        return {
+          error: reservation.reason || `AI execution blocked by governance (${reservation.code}).`,
+          statusCode,
+        };
+      }
     }
 
-    const completed: InnovationAgentExecutionRecord = {
-      id: crypto.randomUUID(),
-      agentCode: agent.code,
-      masterplanAlias: agent.masterplanAlias,
-      agentVersion: agent.version,
-      agentName: agent.name,
-      actor: input.actor,
-      actorRole: input.actorRole,
-      tenantScope,
-      actionType,
-      targetResource,
-      approvalScope,
-      prompt: cleanPrompt,
-      context: input.context,
-      actionHash,
-      status: 'completed',
-      requiresApproval: false,
-      executionMode: synthesis.executionMode,
-      outputText: synthesis.outputText,
-      structuredOutput: {
+    try {
+      const { toolCalls, citations, findings } = await this.runAuthorizedTools(
+        agent,
+        cleanPrompt,
+        input.actorRole,
+        input.context
+      );
+      const synthesis = await this.synthesizeOutput(
+        agent,
+        cleanPrompt,
+        findings,
+        citations,
+        Boolean(input.requireLiveProvider)
+      );
+
+      if (synthesis.providerUnavailable) {
+        if (reservation) {
+          await reservation.release('innovation_provider_unavailable');
+        }
+        return {
+          error: 'PROVIDER_UNAVAILABLE: Live AI provider is required for this execution but is currently unavailable.',
+          statusCode: 503,
+        };
+      }
+
+      const tokenEstimate = Math.ceil((cleanPrompt.length + synthesis.outputText.length) / 4);
+      const completed: InnovationAgentExecutionRecord = {
+        id: crypto.randomUUID(),
         agentCode: agent.code,
         masterplanAlias: agent.masterplanAlias,
-        schemaName: agent.outputSchemaName,
-        summary: synthesis.outputText.split('\n')[0] || synthesis.outputText.slice(0, 180),
-        findings,
-        recommendedActions: synthesis.recommendedActions,
-        humanApprovalNotice: 'No autonomous external submission, disbursement, or legal commitment was executed.',
-        executionMode: synthesis.executionMode,
-      },
-      toolCalls,
-      citations,
-      modelUsed: synthesis.modelUsed,
-      tokenEstimate: Math.ceil((cleanPrompt.length + synthesis.outputText.length) / 4),
-      estimatedCostUsd: synthesis.estimatedCostUsd,
-      latencyMs: Date.now() - startMs,
-      createdAt: nowIso,
-      completedAt: new Date().toISOString(),
-    };
-    this.executions.push(completed);
-    await this.db
-      .writeAuditLog({
+        agentVersion: agent.version,
+        agentName: agent.name,
         actor: input.actor,
         actorRole: input.actorRole,
-        action: 'innovation_agent_executed',
-        entityType: 'innovation_agent_executions',
-        entityId: completed.id,
-        details: {
+        tenantScope,
+        actionType,
+        targetResource,
+        approvalScope,
+        prompt: cleanPrompt,
+        context: input.context,
+        actionHash,
+        status: 'completed',
+        requiresApproval: false,
+        executionMode: synthesis.executionMode,
+        outputText: synthesis.outputText,
+        structuredOutput: {
           agentCode: agent.code,
           masterplanAlias: agent.masterplanAlias,
-          executionMode: completed.executionMode,
-          toolCount: toolCalls.length,
-          modelUsed: completed.modelUsed,
+          schemaName: agent.outputSchemaName,
+          summary: synthesis.outputText.split('\n')[0] || synthesis.outputText.slice(0, 180),
+          findings,
+          recommendedActions: synthesis.recommendedActions,
+          humanApprovalNotice: 'No autonomous external submission, disbursement, or legal commitment was executed.',
+          executionMode: synthesis.executionMode,
         },
-      })
-      .catch(() => undefined);
+        toolCalls,
+        citations,
+        modelUsed: synthesis.modelUsed,
+        tokenEstimate,
+        estimatedCostUsd: synthesis.estimatedCostUsd,
+        latencyMs: Date.now() - startMs,
+        createdAt: nowIso,
+        completedAt: new Date().toISOString(),
+      };
+      this.executions.push(completed);
+      if (reservation) {
+        await reservation.reconcile({
+          actualCostUsd: completed.estimatedCostUsd,
+          actualTokens: completed.tokenEstimate,
+        });
+      }
+      await this.db
+        .writeAuditLog({
+          actor: input.actor,
+          actorRole: input.actorRole,
+          action: 'innovation_agent_executed',
+          entityType: 'innovation_agent_executions',
+          entityId: completed.id,
+          details: {
+            agentCode: agent.code,
+            masterplanAlias: agent.masterplanAlias,
+            executionMode: completed.executionMode,
+            toolCount: toolCalls.length,
+            modelUsed: completed.modelUsed,
+          },
+        })
+        .catch(() => undefined);
 
-    return { execution: completed };
+      return { execution: completed };
+    } catch (err) {
+      if (reservation) {
+        await reservation.release(err instanceof Error ? err.message : 'innovation_execution_error');
+      }
+      throw err;
+    }
   }
 
   async decideExecution(input: {
@@ -1240,24 +1283,63 @@ export class InnovationAgentService {
         return { execution: rec };
       }
 
+      let reservation: Awaited<ReturnType<AiProviderGovernanceService['reserveExecutionDurable']>> | null = null;
+      if (this.aiGovernance) {
+        const estTokens = Math.max(256, Math.ceil(rec.prompt.length / 4) + 512);
+        const estCost = this.aiClient ? Number(((estTokens / 1000) * 0.0005).toFixed(6)) : 0;
+        reservation = await this.aiGovernance.reserveExecutionDurable({
+          agentCode: agent.code,
+          tenantKey: rec.tenantScope,
+          estimatedTokens: estTokens,
+          estimatedCostUsd: estCost,
+        });
+        if (!reservation.allowed) {
+          const statusCode =
+            reservation.code === 'AI_EMERGENCY_SUSPENDED' || reservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+              ? 503
+              : 429;
+          return {
+            error: reservation.reason || `AI execution blocked by governance (${reservation.code}).`,
+            statusCode,
+          };
+        }
+      }
+
       // Immediately consume approval state before async tool/model work so concurrent calls cannot replay
       rec.status = 'approved';
 
-      const { toolCalls, citations, findings } = await this.runAuthorizedTools(
-        agent,
-        rec.prompt,
-        rec.actorRole,
-        rec.context
-      );
-      const synthesis = await this.synthesizeOutput(
-        agent,
-        rec.prompt,
-        findings,
-        citations,
-        Boolean(input.requireLiveProvider)
-      );
+      let toolCalls: InnovationAgentExecutionRecord['toolCalls'];
+      let citations: string[];
+      let findings: Record<string, unknown>;
+      let synthesis: Awaited<ReturnType<InnovationAgentService['synthesizeOutput']>>;
+      try {
+        const toolRes = await this.runAuthorizedTools(
+          agent,
+          rec.prompt,
+          rec.actorRole,
+          rec.context
+        );
+        toolCalls = toolRes.toolCalls;
+        citations = toolRes.citations;
+        findings = toolRes.findings;
+        synthesis = await this.synthesizeOutput(
+          agent,
+          rec.prompt,
+          findings,
+          citations,
+          Boolean(input.requireLiveProvider)
+        );
+      } catch (err) {
+        if (reservation) {
+          await reservation.release(err instanceof Error ? err.message : 'innovation_approved_execution_error');
+        }
+        throw err;
+      }
 
       if (synthesis.providerUnavailable) {
+        if (reservation) {
+          await reservation.release('innovation_approved_provider_unavailable');
+        }
         rec.status = 'failed';
         rec.executionMode = 'provider_unavailable';
         rec.errorMessage = 'Live AI provider unavailable.';
@@ -1265,6 +1347,14 @@ export class InnovationAgentService {
           error: 'PROVIDER_UNAVAILABLE: Live AI provider unavailable during approved execution.',
           statusCode: 503,
         };
+      }
+
+      if (reservation) {
+        const actualTokens = Math.ceil((rec.prompt.length + synthesis.outputText.length) / 4);
+        await reservation.reconcile({
+          actualCostUsd: synthesis.estimatedCostUsd,
+          actualTokens,
+        });
       }
 
       rec.status = 'completed';

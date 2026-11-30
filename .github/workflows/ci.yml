@@ -38,7 +38,7 @@ jobs:
       - name: Run full unit, security, innovation, navigation, AI workforce, voice & Phase 31-46 suites
         run: npm test
 
-      - name: Run real PostgreSQL 16 (PGlite) Migration 000-009, native PG integration & DR drill suites
+      - name: Run real PostgreSQL 16 (PGlite) Migration 000-010, native PG integration & DR drill suites
         run: npm run test:migrations && npm run test:pg
 
       - name: Build production frontend and permanent backend server bundle
@@ -60,6 +60,10 @@ jobs:
             exit 1
           fi
           node scripts/check-sql-security.mjs
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            echo "Forbidden Bun lockfile (bun.lock/bun.lockb) detected! Repository standardizes on npm + package-lock.json to avoid Railpack builder conflicts."
+            exit 1
+          fi
           if [ -d public/assets/aistudio ] || [ -d dist/assets/aistudio ]; then
             echo "Forbidden development assets/aistudio directory detected in public/ or dist/!"
             exit 1
@@ -90,9 +94,17 @@ jobs:
   postgres-live-integration:
     runs-on: ubuntu-latest
     needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pg_label: pg16-pgvector
+            pg_image: pgvector/pgvector:pg16
+          - pg_label: pg18-railway
+            pg_image: postgres:18
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: ${{ matrix.pg_image }}
         env:
           POSTGRES_USER: ophireum_ci
           POSTGRES_PASSWORD: ophireum_ci_password
@@ -117,7 +129,7 @@ jobs:
       - name: Install dependencies cleanly from package-lock.json
         run: npm ci --include=optional --no-audit --no-fund
 
-      - name: Execute standalone Migrations 000-009 against live PostgreSQL 16 TCP service
+      - name: Execute standalone Migrations 000-010 against live ${{ matrix.pg_label }} TCP service
         env:
           DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
           DATABASE_SSL: 'false'
@@ -126,7 +138,7 @@ jobs:
           npm run db:migrate
           npm run db:migrate
 
-      - name: Execute Native PostgreSQL Repository, Multi-Replica AI & Portal E2E Suite against live PG16
+      - name: Execute Native PostgreSQL Repository, Multi-Replica AI & Portal E2E Suite against ${{ matrix.pg_label }}
         env:
           TEST_DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
           DATABASE_SSL: 'false'

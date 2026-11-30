@@ -19,6 +19,7 @@ const MIGRATION_FILES = [
   '007_native_postgresql_runtime_support.sql',
   '008_ai_innovation_network.sql',
   '009_ai_innovation_network_v2.sql',
+  '010_durable_ai_governance.sql',
 ];
 
 async function bootstrapSupabaseFixtures(pg: PGlite) {
@@ -102,7 +103,7 @@ async function bootstrapSupabaseFixtures(pg: PGlite) {
   `);
 }
 
-describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic RPC & DR Verification', () => {
+describe('Real PostgreSQL 16 Migration Chain (000–010), RLS, Storage, Atomic RPC & DR Verification', () => {
   let pg: PGlite;
 
   before(async () => {
@@ -114,7 +115,7 @@ describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic R
     await pg.close();
   });
 
-  it('executes complete migration chain 000 -> 009 cleanly and verifies 004–009 idempotency', async () => {
+  it('executes complete migration chain 000 -> 010 cleanly and verifies 004–010 idempotency', async () => {
     for (const file of MIGRATION_FILES) {
       const fullPath = path.join(MIGRATIONS_DIR, file);
       assert.ok(fs.existsSync(fullPath), `Migration missing: ${file}`);
@@ -122,7 +123,7 @@ describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic R
       await pg.exec(sql);
     }
 
-    // Re-run 004 through 009 to confirm idempotent upgrade compatibility
+    // Re-run 004 through 010 to confirm idempotent upgrade compatibility
     for (const idempFile of [
       '004_reconciliation_hardening.sql',
       '005_ai_conversation_persistence.sql',
@@ -130,6 +131,7 @@ describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic R
       '007_native_postgresql_runtime_support.sql',
       '008_ai_innovation_network.sql',
       '009_ai_innovation_network_v2.sql',
+      '010_durable_ai_governance.sql',
     ]) {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, idempFile), 'utf8');
       await pg.exec(sql);
@@ -177,6 +179,9 @@ describe('Real PostgreSQL 16 Migration Chain (000–009), RLS, Storage, Atomic R
       'portal_activity_logs',
       'portal_domain_records',
       'ai_usage_governance_limits',
+      'ai_governance_usage_totals',
+      'ai_governance_reservations',
+      'ai_governance_limit_audit',
     ]) {
       assert.ok(names.has(required), `Missing required table: ${required}`);
     }

@@ -90,6 +90,7 @@ export class PostgresPoolManager implements PgQueryable {
   private readonly slowQueryMs: number;
   private readonly statementTimeoutMs: number;
   private closed = false;
+  private injectedTxQueue: Promise<void> = Promise.resolve();
 
   constructor(config: PostgresPoolConfig = {}) {
     this.slowQueryMs = config.slowQueryMs ?? Number(process.env.PG_SLOW_QUERY_MS || 500);
@@ -222,15 +223,25 @@ export class PostgresPoolManager implements PgQueryable {
     };
 
     if (this.injectedQueryable) {
-      await this.injectedQueryable.query('BEGIN');
+      const prev = this.injectedTxQueue;
+      let releaseQueue!: () => void;
+      this.injectedTxQueue = new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+      });
+      await prev;
       try {
-        await applyPrincipal(this.injectedQueryable);
-        const out = await fn(this.injectedQueryable);
-        await this.injectedQueryable.query('COMMIT');
-        return out;
-      } catch (err) {
-        await this.injectedQueryable.query('ROLLBACK').catch(() => undefined);
-        throw err;
+        await this.injectedQueryable.query('BEGIN');
+        try {
+          await applyPrincipal(this.injectedQueryable);
+          const out = await fn(this.injectedQueryable);
+          await this.injectedQueryable.query('COMMIT');
+          return out;
+        } catch (err) {
+          await this.injectedQueryable.query('ROLLBACK').catch(() => undefined);
+          throw err;
+        }
+      } finally {
+        releaseQueue();
       }
     }
 

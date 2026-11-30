@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { CentralKnowledgeService, isAuthorizedInternalStaffRole } from './knowledgeService';
 import { PortalRepository } from '../portal/types';
 import { AdminRole, DatabaseRepository } from '../db/types';
+import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from './providerGovernance';
 
 export type AgentCode =
   | 'A00' | 'A01' | 'A02' | 'A03' | 'A04'
@@ -176,7 +177,7 @@ export interface AiEscalationRecord {
   resolvedAt?: string;
 }
 
-const DEFAULT_AGENT_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_AGENT_MODEL = SUPPORTED_GEMINI_MODELS.textPrimary;
 
 const STANDARD_INPUT_SCHEMA: AgentInputFieldSchema[] = [
   { name: 'prompt', type: 'string', required: true, description: 'Task directive for the agent' },
@@ -542,16 +543,18 @@ export class EnterpriseAiWorkforceService {
   private readonly aiClient: GoogleGenAI | null;
   private readonly portalRepo?: PortalRepository;
   private readonly db?: DatabaseRepository;
+  private readonly aiGovernance?: AiProviderGovernanceService;
 
   constructor(
     knowledge: CentralKnowledgeService,
     aiClient: GoogleGenAI | null,
-    deps?: { portalRepo?: PortalRepository; db?: DatabaseRepository }
+    deps?: { portalRepo?: PortalRepository; db?: DatabaseRepository; aiGovernance?: AiProviderGovernanceService }
   ) {
     this.knowledge = knowledge;
     this.aiClient = aiClient;
     this.portalRepo = deps?.portalRepo;
     this.db = deps?.db;
+    this.aiGovernance = deps?.aiGovernance;
   }
 
   listAgents(): AgentDefinition[] {
@@ -1458,19 +1461,58 @@ export class EnterpriseAiWorkforceService {
       return { execution: pending };
     }
 
-    const record = await this.runExecutionPipeline(agent, {
-      id,
-      actor: input.actor,
-      actorRole: input.actorRole,
-      tenantScope,
-      prompt: cleanPrompt,
-      context: input.context,
-      actionHash,
-      requiresApproval: false,
-      createdAt: ts,
-    });
-    this.executions.push(record);
-    return { execution: record };
+    let reservation: Awaited<ReturnType<AiProviderGovernanceService['reserveExecutionDurable']>> | null = null;
+    if (this.aiGovernance) {
+      const estTokens = Math.max(256, Math.ceil(cleanPrompt.length / 4) + 512);
+      const estCost = this.aiClient ? estimateCostUsd(estTokens, true) : 0;
+      reservation = await this.aiGovernance.reserveExecutionDurable({
+        agentCode: agent.code,
+        tenantKey: tenantScope,
+        estimatedTokens: estTokens,
+        estimatedCostUsd: estCost,
+      });
+      if (!reservation.allowed) {
+        const statusCode =
+          reservation.code === 'AI_EMERGENCY_SUSPENDED' || reservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        return {
+          error: reservation.reason || `AI execution blocked by governance (${reservation.code}).`,
+          statusCode,
+        };
+      }
+    }
+
+    try {
+      const record = await this.runExecutionPipeline(agent, {
+        id,
+        actor: input.actor,
+        actorRole: input.actorRole,
+        tenantScope,
+        prompt: cleanPrompt,
+        context: input.context,
+        actionHash,
+        requiresApproval: false,
+        createdAt: ts,
+      });
+      this.executions.push(record);
+      if (reservation) {
+        if (record.status === 'failed') {
+          await reservation.release(record.errorMessage || 'workforce_execution_failed');
+        } else {
+          await reservation.reconcile({
+            actualCostUsd: record.estimatedCostUsd,
+            actualTokens: record.tokenEstimate,
+          });
+        }
+      }
+      return { execution: record };
+    } catch (err) {
+      if (reservation) {
+        await reservation.release(err instanceof Error ? err.message : 'workforce_execution_error');
+      }
+      throw err;
+    }
   }
 
   private async runExecutionPipeline(
@@ -1675,30 +1717,69 @@ export class EnterpriseAiWorkforceService {
       return { execution: record };
     }
 
+    let reservation: Awaited<ReturnType<AiProviderGovernanceService['reserveExecutionDurable']>> | null = null;
+    if (this.aiGovernance) {
+      const estTokens = Math.max(256, Math.ceil(record.prompt.length / 4) + 512);
+      const estCost = this.aiClient ? estimateCostUsd(estTokens, true) : 0;
+      reservation = await this.aiGovernance.reserveExecutionDurable({
+        agentCode: agent.code,
+        tenantKey: record.tenantScope,
+        estimatedTokens: estTokens,
+        estimatedCostUsd: estCost,
+      });
+      if (!reservation.allowed) {
+        const statusCode =
+          reservation.code === 'AI_EMERGENCY_SUSPENDED' || reservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        return {
+          error: reservation.reason || `AI execution blocked by governance (${reservation.code}).`,
+          statusCode,
+        };
+      }
+    }
+
     record.status = 'approved';
     record.executionState = 'APPROVED';
     record.executedAt = new Date().toISOString();
     record.approvedBy = approver;
     record.approvalNote = (note || 'Approved for execution').trim();
 
-    const completed = await this.runExecutionPipeline(agent, {
-      id: record.id,
-      actor: record.actor,
-      actorRole: record.actorRole,
-      tenantScope: record.tenantScope,
-      prompt: record.prompt,
-      context: record.context,
-      actionHash: record.actionHash,
-      requiresApproval: true,
-      approvedBy: approver,
-      approvalNote: record.approvalNote,
-      createdAt: record.createdAt,
-      retryCount: record.retryCount,
-    });
+    try {
+      const completed = await this.runExecutionPipeline(agent, {
+        id: record.id,
+        actor: record.actor,
+        actorRole: record.actorRole,
+        tenantScope: record.tenantScope,
+        prompt: record.prompt,
+        context: record.context,
+        actionHash: record.actionHash,
+        requiresApproval: true,
+        approvedBy: approver,
+        approvalNote: record.approvalNote,
+        createdAt: record.createdAt,
+        retryCount: record.retryCount,
+      });
 
-    const idx = this.executions.findIndex((e) => e.id === record.id);
-    if (idx >= 0) this.executions[idx] = completed;
-    return { execution: completed };
+      const idx = this.executions.findIndex((e) => e.id === record.id);
+      if (idx >= 0) this.executions[idx] = completed;
+      if (reservation) {
+        if (completed.status === 'failed') {
+          await reservation.release(completed.errorMessage || 'workforce_approved_execution_failed');
+        } else {
+          await reservation.reconcile({
+            actualCostUsd: completed.estimatedCostUsd,
+            actualTokens: completed.tokenEstimate,
+          });
+        }
+      }
+      return { execution: completed };
+    } catch (err) {
+      if (reservation) {
+        await reservation.release(err instanceof Error ? err.message : 'workforce_approved_execution_error');
+      }
+      throw err;
+    }
   }
 }
 

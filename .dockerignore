@@ -19,6 +19,8 @@ test-results/
 .innovation-data/
 public/assets/aistudio/
 Paste_*
+bun.lock
+bun.lockb
 
 # INTERNAL_ONLY corporate branding archives & design documentation
 private/

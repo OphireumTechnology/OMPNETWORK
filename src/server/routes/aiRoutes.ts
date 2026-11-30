@@ -9,6 +9,7 @@ import {
 } from '../ai/brandingConfidentiality';
 import { DatabaseRepository } from '../db/types';
 import { sanitizePlainText } from '../validation';
+import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from '../ai/providerGovernance';
 
 const VALID_KB_CATEGORIES: KnowledgeDocumentRecord['category'][] = [
   'company_policy',
@@ -26,9 +27,10 @@ export function createAiRouter(deps: {
   workforceService: EnterpriseAiWorkforceService;
   knowledgeService: CentralKnowledgeService;
   aiClient: GoogleGenAI | null;
+  aiGovernance?: AiProviderGovernanceService;
 }): Router {
   const router = Router();
-  const { authService, db, workforceService, knowledgeService, aiClient } = deps;
+  const { authService, db, workforceService, knowledgeService, aiClient, aiGovernance } = deps;
 
   const audit = async (
     req: AuthenticatedAdminRequest,
@@ -497,6 +499,30 @@ export function createAiRouter(deps: {
       includeInternal: false,
     });
 
+    let reservation: Awaited<ReturnType<AiProviderGovernanceService['reserveExecutionDurable']>> | null = null;
+    if (aiGovernance) {
+      const estTokens = Math.max(256, Math.ceil(idea.length / 4) + 768);
+      const estCost = aiClient ? Number(((estTokens / 1_000_000) * 0.35).toFixed(6)) : 0;
+      reservation = await aiGovernance.reserveExecutionDurable({
+        agentCode: 'A24',
+        tenantKey: 'public_studio',
+        estimatedTokens: estTokens,
+        estimatedCostUsd: estCost,
+      });
+      if (!reservation.allowed) {
+        const statusCode =
+          reservation.code === 'AI_EMERGENCY_SUSPENDED' || reservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        res.status(statusCode).json({
+          success: false,
+          code: reservation.code,
+          error: reservation.reason || 'AI Studio blueprint generation temporarily suspended by governance policy.',
+        });
+        return;
+      }
+    }
+
     if (aiClient) {
       try {
         const prompt = [
@@ -507,11 +533,18 @@ export function createAiRouter(deps: {
           'Include: (1) Recommended OPHIREUM Divisions & Services, (2) Technical & Creative Architecture, (3) 4-Phase Delivery Roadmap, and (4) Security & Governance Guardrails. Never invent binding fixed prices.',
         ].join('\n\n');
         const response = await aiClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: SUPPORTED_GEMINI_MODELS.textPrimary,
           contents: prompt,
         });
         const blueprint = (response.text || '').trim();
         if (blueprint.length > 40) {
+          if (reservation) {
+            const actualTokens = Math.ceil((prompt.length + blueprint.length) / 4);
+            await reservation.reconcile({
+              actualCostUsd: Number(((actualTokens / 1_000_000) * 0.35).toFixed(6)),
+              actualTokens,
+            });
+          }
           res.status(200).json({
             success: true,
             mode: 'gemini_live',
@@ -523,6 +556,10 @@ export function createAiRouter(deps: {
       } catch {
         // Fall through to deterministic grounded studio blueprint below
       }
+    }
+
+    if (reservation) {
+      await reservation.reconcile({ actualCostUsd: 0, actualTokens: Math.ceil(idea.length / 4) });
     }
 
     const blueprint = [

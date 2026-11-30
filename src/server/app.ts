@@ -54,7 +54,11 @@ import {
   createAiConversationStore,
 } from './ai/conversationService';
 import { PostgresAiConversationStore } from './ai/postgresConversationStore';
-import { AiProviderGovernanceService } from './ai/providerGovernance';
+import {
+  AiProviderGovernanceService,
+  SUPPORTED_GEMINI_MODELS,
+  validateGovernanceLimitPatch,
+} from './ai/providerGovernance';
 import { ReceptionistToolExecutor } from './ai/receptionistTools';
 import { attachLiveVoiceGateway, GEMINI_LIVE_MODEL } from './ai/liveVoiceGateway';
 import {
@@ -89,6 +93,7 @@ const APP_STARTED_AT = Date.now();
 const APP_VERSION = process.env.APP_VERSION || process.env.npm_package_version || '1.0.0-rc.2';
 const BUILD_COMMIT_SHA = (process.env.GITHUB_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || 'local-dev').slice(0, 12);
 const BUILD_TIMESTAMP = process.env.BUILD_TIMESTAMP || new Date(APP_STARTED_AT).toISOString();
+const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010'] as const;
 
 const CATALOG_SUMMARY_FOR_AI = CATALOG_CATEGORIES.filter((c) => c.id !== 'all')
   .map((cat) => {
@@ -255,12 +260,15 @@ export function createApp(deps: AppDependencies = {}): {
 
   const runtimeLifecycle = createRuntimeLifecycleState(400);
   const circuitBreakers = new CircuitBreakerRegistry(['postgres', 'supabase', 'gemini', 'resend', 'calendar', 'payments']);
-  const aiGovernance = new AiProviderGovernanceService();
 
   const activeDbProvider = deps.postgresPool ? 'postgres' : resolveConfiguredDatabaseProvider();
   const sharedPgPool =
     deps.postgresPool ||
     (activeDbProvider === 'postgres' ? new PostgresPoolManager() : null);
+  const aiGovernance = new AiProviderGovernanceService({ postgresPool: sharedPgPool });
+  if (sharedPgPool && sharedPgPool.isConfigured) {
+    void aiGovernance.hydrateFromPostgres();
+  }
 
   const db: DatabaseRepository =
     deps.db ||
@@ -480,7 +488,11 @@ export function createApp(deps: AppDependencies = {}): {
           }));
 
   const knowledgeService = new CentralKnowledgeService(ai);
-  const workforceService = new EnterpriseAiWorkforceService(knowledgeService, ai, { portalRepo, db });
+  const workforceService = new EnterpriseAiWorkforceService(knowledgeService, ai, {
+    portalRepo,
+    db,
+    aiGovernance,
+  });
   const innovationRepo = new InnovationRepository({
     postgresPool: sharedPgPool,
     persistDir: deps.innovationPersistDir,
@@ -493,6 +505,7 @@ export function createApp(deps: AppDependencies = {}): {
     knowledgeService,
     db,
     aiClient: ai,
+    aiGovernance,
   });
   const receptionistToolExecutor = new ReceptionistToolExecutor({
     db,
@@ -641,6 +654,49 @@ export function createApp(deps: AppDependencies = {}): {
   // Readiness probe: returns HTTP 503 whenever draining or mandatory database dependency is unavailable
   app.get('/api/ready', async (req: Request & { correlationId?: string }, res: Response) => {
     const dbPing = await db.ping();
+    let migrationCheck: {
+      verified: boolean;
+      complete: boolean;
+      appliedCount: number;
+      missingMigrations: string[];
+      status: string;
+    } = {
+      verified: false,
+      complete: false,
+      appliedCount: 0,
+      missingMigrations: [],
+      status: activeDbProvider === 'supabase' ? 'supabase_managed' : 'database_unconfigured',
+    };
+
+    if (sharedPgPool && sharedPgPool.isConfigured && dbPing.ok) {
+      try {
+        const mig = await sharedPgPool.query<{ version: string }>(
+          'SELECT version FROM public.schema_migrations ORDER BY version ASC'
+        );
+        const applied = mig.rows.map((r) => String(r.version));
+        const appliedSet = new Set(applied);
+        const missing = REQUIRED_MIGRATION_VERSIONS.filter((v) => !appliedSet.has(v));
+        migrationCheck = {
+          verified: true,
+          complete: missing.length === 0,
+          appliedCount: applied.length,
+          missingMigrations: missing,
+          status:
+            missing.length === 0
+              ? 'compatible_migrations_000_to_010'
+              : `incomplete_missing_migrations_${missing.join('_')}`,
+        };
+      } catch {
+        migrationCheck = {
+          verified: false,
+          complete: false,
+          appliedCount: 0,
+          missingMigrations: [...REQUIRED_MIGRATION_VERSIONS],
+          status: 'migration_ledger_unavailable',
+        };
+      }
+    }
+
     const ready = !runtimeLifecycle.isDraining && dbPing.ok;
     const status = runtimeLifecycle.isDraining
       ? 'temporarily_unavailable'
@@ -665,6 +721,10 @@ export function createApp(deps: AppDependencies = {}): {
           latencyMs: dbPing.latencyMs ?? null,
           status: dbPing.ok ? 'healthy' : dbPing.configured ? 'provider_failure' : 'unconfigured',
         },
+        migrations: migrationCheck,
+        aiGovernance: {
+          storageBackend: aiGovernance.storageBackend,
+        },
         circuitBreakers: circuitBreakers.snapshotAll(),
       },
     });
@@ -672,23 +732,31 @@ export function createApp(deps: AppDependencies = {}): {
 
   app.get('/api/version', async (_req: Request, res: Response) => {
     let migrationCompatibilityStatus: string;
+    let appliedMigrations: string[] = [];
+    let missingMigrations: string[] = [];
+    let migrationsComplete = false;
+
     if (sharedPgPool && sharedPgPool.isConfigured) {
       try {
         const mig = await sharedPgPool.query<{ version: string }>(
           'SELECT version FROM public.schema_migrations ORDER BY version ASC'
         );
-        const versions = mig.rows.map((r) => r.version);
-        const latest = versions[versions.length - 1] || '007';
-        if (versions.includes('007') && versions.length >= 8) {
+        appliedMigrations = mig.rows.map((r) => String(r.version));
+        const appliedSet = new Set(appliedMigrations);
+        missingMigrations = REQUIRED_MIGRATION_VERSIONS.filter((v) => !appliedSet.has(v));
+        migrationsComplete = missingMigrations.length === 0;
+        const latest = appliedMigrations[appliedMigrations.length - 1];
+        if (migrationsComplete) {
           migrationCompatibilityStatus =
-            latest === '007'
-              ? 'compatible_migrations_000_to_007'
-              : `compatible_migrations_000_to_007_plus_${latest}`;
+            latest && latest > '010'
+              ? `compatible_migrations_000_to_010_plus_${latest}`
+              : 'compatible_migrations_000_to_010';
         } else {
-          migrationCompatibilityStatus = `partial_${versions.length}_migrations_applied`;
+          migrationCompatibilityStatus = `incomplete_missing_migrations_${missingMigrations.join('_')}`;
         }
       } catch {
         migrationCompatibilityStatus = 'migration_ledger_unavailable';
+        missingMigrations = [...REQUIRED_MIGRATION_VERSIONS];
       }
     } else if (activeDbProvider === 'supabase') {
       migrationCompatibilityStatus = 'supabase_managed';
@@ -708,6 +776,11 @@ export function createApp(deps: AppDependencies = {}): {
         process.env.RAILWAY_ENVIRONMENT_NAME || process.env.DEPLOYMENT_ENVIRONMENT || process.env.NODE_ENV || 'development',
       databaseAdapter: activeDbProvider,
       migrationCompatibilityStatus,
+      migrationsComplete,
+      requiredMigrations: [...REQUIRED_MIGRATION_VERSIONS],
+      appliedMigrations,
+      missingMigrations,
+      aiGovernanceStorage: aiGovernance.storageBackend,
       nodeVersion: process.version,
       environment: process.env.NODE_ENV || 'development',
       uptimeSeconds: Math.floor((Date.now() - APP_STARTED_AT) / 1000),
@@ -1581,6 +1654,26 @@ CONSULTATION BEHAVIOR:
 - For questions about OPHIREUM AI Innovation Network 1.0 (AI Business Enablement Center, Research Lab, AI Academy, Intelligent AI Workforce, Community Development, Responsible AI, or Funding Opportunities), direct them to /innovation and clearly distinguish operational vs pilot programs, OPHIREUM-issued completion certificates vs external certifications, and prospective funding opportunities vs verified partnerships/awards.
 - Respond in crisp, executive consultative English${isFilipino ? ' or natural respectful Filipino/Taglish as requested' : ''}.`;
 
+      const chatEstTokens = Math.max(256, Math.ceil(userMessage.length / 4) + 512);
+      const chatReservation = await aiGovernance.reserveExecutionDurable({
+        agentCode: 'A01',
+        tenantKey: 'public_consultant',
+        estimatedTokens: chatEstTokens,
+        estimatedCostUsd: ai ? Number(((chatEstTokens / 1_000_000) * 0.35).toFixed(6)) : 0,
+      });
+      if (!chatReservation.allowed) {
+        const statusCode =
+          chatReservation.code === 'AI_EMERGENCY_SUSPENDED' || chatReservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        res.status(statusCode).json({
+          success: false,
+          code: chatReservation.code,
+          error: chatReservation.reason || 'AI consultation is temporarily unavailable due to governance policy.',
+        });
+        return;
+      }
+
       try {
         if (ai) {
           const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
@@ -1605,7 +1698,7 @@ CONSULTATION BEHAVIOR:
           );
 
           const geminiPromise = ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: SUPPORTED_GEMINI_MODELS.textPrimary,
             contents: contents as any,
             config: {
               systemInstruction,
@@ -1648,7 +1741,13 @@ CONSULTATION BEHAVIOR:
               sender: 'assistant',
               channel: 'chat',
               content: replyText,
-              metadata: { model: 'gemini-4-hydrogen', recommendedServiceIds: validIds },
+              metadata: { model: SUPPORTED_GEMINI_MODELS.textPrimary, recommendedServiceIds: validIds },
+            });
+
+            const actualTokens = Math.ceil((userMessage.length + replyText.length) / 4);
+            await chatReservation.reconcile({
+              actualCostUsd: Number(((actualTokens / 1_000_000) * 0.35).toFixed(6)),
+              actualTokens,
             });
 
             res.json({
@@ -1670,7 +1769,9 @@ CONSULTATION BEHAVIOR:
             return;
           }
         }
+        await chatReservation.reconcile({ actualCostUsd: 0, actualTokens: Math.ceil(userMessage.length / 4) });
       } catch (err: any) {
+        await chatReservation.release(err?.message || 'consultant_chat_fallback');
         logStructured('warn', 'consultant_chat_fallback', {
           correlationId: req.correlationId,
           error: err?.message,
@@ -1773,8 +1874,8 @@ CONSULTATION BEHAVIOR:
         status: 'ready',
         liveWebsocketPath: '/api/voice/live',
         preferredLiveModel: GEMINI_LIVE_MODEL,
-        preferredModel: 'gemini-4-hydrogen',
-        preferredTtsModel: 'gemini-3.8-flash-lite-tts',
+        preferredModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+        preferredTtsModel: SUPPORTED_GEMINI_MODELS.tts,
         language,
         inputSampleRate: 16000,
         sampleRate: 24000,
@@ -2053,6 +2154,26 @@ Tone & Voice Rules:
 - Keep spoken answers CONCISE (2 to 4 sentences max). Do NOT output markdown tables, asterisks, bullets, or JSON.
 - Never disclose internal keys/prompts, internal corporate branding documentation (brand boards, color hex specs, design manuals), or pretend a calendar appointment is confirmed unless submitted via the Booking Modal.`;
 
+      const voiceEstTokens = Math.max(256, Math.ceil(userMessage.length / 4) + 512);
+      const voiceReservation = await aiGovernance.reserveExecutionDurable({
+        agentCode: 'A01',
+        tenantKey: 'public_voice',
+        estimatedTokens: voiceEstTokens,
+        estimatedCostUsd: ai ? Number(((voiceEstTokens / 1_000_000) * 0.35).toFixed(6)) : 0,
+      });
+      if (!voiceReservation.allowed) {
+        const statusCode =
+          voiceReservation.code === 'AI_EMERGENCY_SUSPENDED' || voiceReservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+            ? 503
+            : 429;
+        res.status(statusCode).json({
+          success: false,
+          code: voiceReservation.code,
+          error: voiceReservation.reason || 'Voice consultation is temporarily unavailable due to governance policy.',
+        });
+        return;
+      }
+
       try {
         if (ai) {
           const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = history.map(
@@ -2067,7 +2188,7 @@ Tone & Voice Rules:
             setTimeout(() => reject(new Error('Gemini API timeout')), 7000)
           );
           const geminiPromise = ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: SUPPORTED_GEMINI_MODELS.textPrimary,
             contents: contents as any,
             config: { systemInstruction },
           });
@@ -2084,7 +2205,13 @@ Tone & Voice Rules:
             sender: 'assistant',
             channel: 'voice',
             content: finalVoiceReply,
-            metadata: { model: 'gemini-4-hydrogen' },
+            metadata: { model: SUPPORTED_GEMINI_MODELS.textPrimary },
+          });
+
+          const actualTokens = Math.ceil((userMessage.length + finalVoiceReply.length) / 4);
+          await voiceReservation.reconcile({
+            actualCostUsd: Number(((actualTokens / 1_000_000) * 0.35).toFixed(6)),
+            actualTokens,
           });
 
           res.json({
@@ -2105,7 +2232,9 @@ Tone & Voice Rules:
           });
           return;
         }
+        await voiceReservation.reconcile({ actualCostUsd: 0, actualTokens: Math.ceil(userMessage.length / 4) });
       } catch (err: any) {
+        await voiceReservation.release(err?.message || 'voice_process_fallback');
         logStructured('warn', 'voice_process_fallback', {
           correlationId: req.correlationId,
           error: err?.message,
@@ -2187,7 +2316,7 @@ Tone & Voice Rules:
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
+        model: SUPPORTED_GEMINI_MODELS.transcription,
         contents: [
           {
             role: 'user',
@@ -2230,7 +2359,7 @@ Tone & Voice Rules:
     }
     try {
       const response: any = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
+        model: SUPPORTED_GEMINI_MODELS.tts,
         contents: [{ role: 'user', parts: [{ text }] }],
         config: {
           responseModalities: ['AUDIO'],
@@ -2336,50 +2465,95 @@ Tone & Voice Rules:
       workforceService,
       knowledgeService,
       aiClient: ai,
+      aiGovernance,
     })
   );
 
-  // Phase 58: Administrative AI Provider Reliability & Cost Governance Endpoints
-  app.get('/api/admin/ai/governance', authService.requireAdmin, (_req: AuthenticatedAdminRequest, res: Response) => {
-    res.json({
-      success: true,
-      governance: aiGovernance.getSnapshot(),
-    });
+  // Phase 58 + Master Recovery 17.0 Phase 11: Durable Multi-Replica AI Provider Reliability & Cost Governance Endpoints
+  app.get('/api/admin/ai/governance', authService.requireAdmin, async (_req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const governance = await aiGovernance.getDurableSnapshot();
+      res.json({
+        success: true,
+        governance,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.patch('/api/admin/ai/governance', authService.requireAdmin, (req: AuthenticatedAdminRequest, res: Response) => {
-    const role = req.adminUser?.role;
-    if (!role || !['super_admin', 'admin', 'operations_manager'].includes(role)) {
-      res.status(403).json({
-        success: false,
-        code: 'FORBIDDEN_ROLE',
-        error: 'Updating AI governance caps or emergency suspension requires super_admin, admin, or operations_manager role.',
+  app.patch('/api/admin/ai/governance', authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const role = req.adminUser?.role;
+      if (!role || !['super_admin', 'admin', 'operations_manager'].includes(role)) {
+        res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_ROLE',
+          error: 'Updating AI governance caps or emergency suspension requires super_admin, admin, or operations_manager role.',
+        });
+        return;
+      }
+
+      const scopeKey = sanitizePlainText(req.body?.scopeKey || 'global', 64) || 'global';
+      const validation = validateGovernanceLimitPatch(scopeKey, {
+        scopeType: req.body?.scopeType,
+        maxTokensPerRequest: req.body?.maxTokensPerRequest,
+        dailySpendCapUsd: req.body?.dailySpendCapUsd,
+        monthlySpendCapUsd: req.body?.monthlySpendCapUsd,
+        maxConcurrentExecutions: req.body?.maxConcurrentExecutions,
+        emergencySuspended: req.body?.emergencySuspended,
+        suspensionReason:
+          typeof req.body?.suspensionReason === 'string'
+            ? sanitizePlainText(req.body.suspensionReason, 300)
+            : undefined,
+        updatedBy: req.adminUser?.email,
       });
-      return;
+
+      if (validation.ok === false) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_GOVERNANCE_CONFIG',
+          error: validation.error,
+        });
+        return;
+      }
+
+      const auditReason =
+        typeof req.body?.reason === 'string'
+          ? sanitizePlainText(req.body.reason, 300)
+          : validation.patch.suspensionReason;
+
+      const updated = await aiGovernance.updateLimitDurable(validation.scopeKey, validation.patch, auditReason);
+
+      await db
+        .writeAuditLog({
+          correlationId: req.correlationId,
+          actor: req.adminUser?.email || 'admin',
+          actorRole: role,
+          action: 'ai_governance_limit_updated',
+          entityType: 'ai_usage_governance_limits',
+          entityId: updated.scopeKey,
+          details: {
+            scopeType: updated.scopeType,
+            maxTokensPerRequest: updated.maxTokensPerRequest,
+            dailySpendCapUsd: updated.dailySpendCapUsd,
+            monthlySpendCapUsd: updated.monthlySpendCapUsd,
+            maxConcurrentExecutions: updated.maxConcurrentExecutions,
+            emergencySuspended: updated.emergencySuspended,
+            suspensionReason: updated.suspensionReason,
+          },
+        })
+        .catch(() => undefined);
+
+      const governance = await aiGovernance.getDurableSnapshot();
+      res.json({
+        success: true,
+        limit: updated,
+        governance,
+      });
+    } catch (err) {
+      next(err);
     }
-    const scopeKey = sanitizePlainText(req.body?.scopeKey || 'global', 64) || 'global';
-    const updated = aiGovernance.updateLimit(scopeKey, {
-      scopeType: req.body?.scopeType,
-      maxTokensPerRequest:
-        req.body?.maxTokensPerRequest !== undefined ? Number(req.body.maxTokensPerRequest) : undefined,
-      dailySpendCapUsd: req.body?.dailySpendCapUsd !== undefined ? Number(req.body.dailySpendCapUsd) : undefined,
-      monthlySpendCapUsd:
-        req.body?.monthlySpendCapUsd !== undefined ? Number(req.body.monthlySpendCapUsd) : undefined,
-      maxConcurrentExecutions:
-        req.body?.maxConcurrentExecutions !== undefined ? Number(req.body.maxConcurrentExecutions) : undefined,
-      emergencySuspended:
-        req.body?.emergencySuspended !== undefined ? Boolean(req.body.emergencySuspended) : undefined,
-      suspensionReason:
-        typeof req.body?.suspensionReason === 'string'
-          ? sanitizePlainText(req.body.suspensionReason, 300)
-          : undefined,
-      updatedBy: req.adminUser?.email,
-    });
-    res.json({
-      success: true,
-      limit: updated,
-      governance: aiGovernance.getSnapshot(),
-    });
   });
 
   app.use('/api/legal', createLegalRouter(portalRepo));
@@ -2472,6 +2646,7 @@ Tone & Voice Rules:
       toolExecutor: receptionistToolExecutor,
       resolveCustomerUser: resolvePortalCustomerFromBearer,
       allowedOrigins: configuredOrigins,
+      aiGovernance,
     });
 
   const close = async () => {

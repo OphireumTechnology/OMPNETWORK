@@ -19,3 +19,5 @@ public/assets/aistudio/
 Paste_*
 playwright-report/
 test-results/
+bun.lock
+bun.lockb
