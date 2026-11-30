@@ -188,6 +188,9 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
         await page.setViewportSize({ width: effectiveWidth, height: effectiveHeight });
         const audit = await auditHeaderGeometry(page, route.testId);
         try {
+          expect(audit.docOverflowPx, `${route.path} document overflow at ${effectiveWidth}px`).toBeLessThanOrEqual(0);
+          expect(audit.outOfBoundsItems, `${route.path} out-of-bounds controls at ${effectiveWidth}px`).toEqual([]);
+          expect(audit.visibleInteractiveCount).toBeGreaterThan(0);
           expect(
             audit.collisions,
             `${route.path} collision at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
