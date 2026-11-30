@@ -905,11 +905,13 @@ export class EnterpriseAiWorkforceService {
     if (agent.allowedTools.includes('inspect_audit_trail')) {
       let recentActions: Array<{ action: string; actor: string; createdAt: string }> = [];
       let eventCount = 0;
+      let auditAvailable = false;
       if (this.db) {
         try {
           const logs = await this.db.listAuditLogs({ limit: 25, offset: 0 });
           eventCount = logs.total;
-          recentActions = logs.records.slice(0, 8).map((l) => ({
+          auditAvailable = true;
+          recentActions = logs.records.map((l) => ({
             action: l.action,
             actor: l.actor,
             createdAt: l.createdAt,
@@ -918,11 +920,11 @@ export class EnterpriseAiWorkforceService {
           // Optional DB unavailable
         }
       }
-      toolData.auditSnapshot = { eventCount, recentActions };
+      toolData.auditSnapshot = { eventCount, recentActions, auditAvailable };
       toolCalls.push({
         tool: 'inspect_audit_trail',
         input: { limit: 25 },
-        outputSummary: `Inspected ${eventCount} append-only audit log record(s).`,
+        outputSummary: auditAvailable ? `Inspected ${recentActions.length} of ${eventCount} append-only audit log record(s).` : 'Audit evidence unavailable.',
         executedAt: now(),
       });
     }
@@ -1087,18 +1089,18 @@ export class EnterpriseAiWorkforceService {
       case 'A05': {
         structuredData = {
           activeProjectCount: ops.activeProjects ?? 0,
-          bottlenecks: (ops.activeProjects ?? 0) > 0 ? ['Review active workspaces for briefs awaiting coordinator review'] : ['No stalled projects detected'],
+          bottlenecks: (ops.activeProjects ?? 0) > 0 ? ['Review active workspaces for briefs awaiting coordinator review'] : ['Project-level evidence required to assess stalled work'],
           stageRecommendations: ['Advance briefs marked complete into requirements_review', 'Verify revision limits before starting extra rounds'],
         };
-        summary = `Delivery tracker inspected ${ops.activeProjects ?? 0} active project(s) and ${ops.totalOrders ?? 0} order(s).`;
+        summary = `Delivery tracker received aggregate counts of ${ops.activeProjects ?? 0} active project(s) and ${ops.totalOrders ?? 0} order(s); individual milestones were not verified.`;
         actionItems = ['Audit active project stages', 'Notify clients on pending deliverable approvals'];
         break;
       }
       case 'A06': {
         structuredData = {
           qaChecks: ['Brand palette & logo fidelity', 'Resolution & codec export spec', 'Copy accuracy & legal disclaimer check', 'Revision allowance verification'],
-          revisionPolicyCompliance: 'Package revision caps enforced server-side with zero silent credit deductions.',
-          signOffReady: true,
+          revisionPolicyCompliance: 'Unverified for this deliverable; inspect its revision history and package allowance.',
+          signOffReady: false,
         };
         summary = `QA & revision checklist compiled across 4 production quality gates.`;
         actionItems = ['Confirm revision count against package allowance', 'Upload signed QA deliverable to Client File Center'];
@@ -1233,16 +1235,20 @@ export class EnterpriseAiWorkforceService {
         break;
       }
       case 'A19': {
+        const records = Array.isArray(audit.recentActions) ? audit.recentActions as Array<{ action: string; actor: string; createdAt: string }> : [];
+        const anomalies = records.filter((record) => /denied|unauthorized|forbidden|signature.*(?:invalid|reject|fail)|(?:login|auth|mfa).*fail|rate.limit|lockout/i.test(record.action));
         structuredData = {
-          auditEventsReviewed: audit.eventCount ?? 0,
-          anomaliesDetected: [],
+          auditEventsReviewed: records.length,
+          auditEventsAvailable: audit.eventCount ?? 0,
+          assessmentStatus: audit.auditAvailable === true ? 'LIMITED_SAMPLE' : 'EVIDENCE_UNAVAILABLE',
+          anomaliesDetected: anomalies.map(({ action, createdAt }) => ({ action, createdAt })), 
           mitigations: [
             'Enforce mandatory admin TOTP MFA with replay prevention and lockout',
             'Verify shared PostgreSQL distributed rate limits across replicas',
             'Keep live_payments_enabled = false until live compliance sign-off',
           ],
         };
-        summary = `Security analyst reviewed ${audit.eventCount ?? 0} audit record(s) with 0 critical anomalies detected in current snapshot.`;
+        summary = `Security analyst screened ${records.length} audit record(s) and flagged ${anomalies.length} action-name indicators for human review; this is not a comprehensive security assessment.`;
         actionItems = ['Verify admin MFA enrollment across all privileged staff', 'Review webhook signature rejection counts'];
         break;
       }
