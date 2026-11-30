@@ -53,6 +53,10 @@ jobs:
       - name: Production dependency vulnerability audit (fail on high/critical)
         run: npm audit --omit=dev --audit-level=high
 
+      - name: Verify production Pages branch restriction
+        run: |
+          grep -Fx "    if: github.ref == 'refs/heads/main'" .github/workflows/deploy-pages.yml
+
       - name: Static secret, SQL RLS, live-payments & raw-body webhook hygiene gate
         run: |
           if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_SESSION_SECRET|GEMINI_API_KEY|RESEND_API_KEY|MFA_ENCRYPTION_KEY" src/components src/portal src/admin src/legal src/innovation; then
