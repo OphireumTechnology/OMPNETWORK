@@ -214,18 +214,18 @@ class IntegrationMemoryDb implements DatabaseRepository {
 }
 
 test('Centralized API client resolves Railway production, VITE_API_BASE_URL overrides, and local dev safely', () => {
-  assert.equal(normalizeApiBaseUrl('https://api.ophireummultimedia.com///'), PRODUCTION_RAILWAY_API_URL);
+  assert.equal(normalizeApiBaseUrl('https://backend.ophireummultimedia.com///'), PRODUCTION_RAILWAY_API_URL);
   assert.equal(normalizeApiBaseUrl('javascript:alert(1)'), '');
   assert.equal(normalizeApiBaseUrl('   '), '');
 
   // Explicit VITE_API_BASE_URL override wins everywhere
   assert.equal(
-    resolveApiBaseUrl({ envBaseUrl: 'https://api.ophireummultimedia.com/', hostname: 'localhost' }),
+    resolveApiBaseUrl({ envBaseUrl: 'https://backend.ophireummultimedia.com/', hostname: 'localhost' }),
     PRODUCTION_RAILWAY_API_URL
   );
   assert.equal(
-    buildApiUrl('/api/inquiries', 'https://api.ophireummultimedia.com/'),
-    'https://api.ophireummultimedia.com/api/inquiries'
+    buildApiUrl('/api/inquiries', 'https://backend.ophireummultimedia.com/'),
+    'https://backend.ophireummultimedia.com/api/inquiries'
   );
 
   // Local development keeps relative /api/* paths

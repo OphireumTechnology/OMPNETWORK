@@ -1,4 +1,4 @@
-export const PRODUCTION_RAILWAY_API_URL = 'https://api.ophireummultimedia.com';
+export const PRODUCTION_RAILWAY_API_URL = 'https://backend.ophireummultimedia.com';
 
 const GITHUB_PAGES_HOSTNAMES = new Set([
   'ophireummultimedia.com',
