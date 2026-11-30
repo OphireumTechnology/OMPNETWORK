@@ -1269,10 +1269,10 @@ export class EnterpriseAiWorkforceService {
       case 'A05': {
         structuredData = {
           activeProjectCount: ops.activeProjects ?? 0,
-          bottlenecks: (ops.activeProjects ?? 0) > 0 ? ['Review active workspaces for briefs awaiting coordinator review'] : ['No stalled projects detected'],
+          bottlenecks: (ops.activeProjects ?? 0) > 0 ? ['Review active workspaces for briefs awaiting coordinator review'] : ['Project-level evidence required to assess stalled work'],
           stageRecommendations: ['Advance briefs marked complete into requirements_review', 'Verify revision limits before starting extra rounds'],
         };
-        summary = `Delivery tracker inspected ${ops.activeProjects ?? 0} active project(s) and ${ops.totalOrders ?? 0} order(s).`;
+        summary = `Delivery tracker received aggregate counts of ${ops.activeProjects ?? 0} active project(s) and ${ops.totalOrders ?? 0} order(s); individual milestones were not verified.`;
         actionItems = ['Audit active project stages', 'Notify clients on pending deliverable approvals'];
         break;
       }
