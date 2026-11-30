@@ -40,11 +40,18 @@ try {
   // Exact aggregate counts for every user table (counts only, no contents).
   out.rowCounts = {};
   for (const t of tables) {
+    await c.query('SAVEPOINT diagnostic_count');
     try {
       out.rowCounts[`${t.s}.${t.t}`] = Number((await q(`SELECT count(*) AS n FROM ${ident(t.s)}.${ident(t.t)}`))[0].n);
-    } catch (e) { out.rowCounts[`${t.s}.${t.t}`] = `error:${e.code || 'unknown'}`; }
+    } catch (e) {
+      await c.query('ROLLBACK TO SAVEPOINT diagnostic_count');
+      out.rowCounts[`${t.s}.${t.t}`] = `error:${e.code || 'unknown'}`;
+    } finally {
+      await c.query('RELEASE SAVEPOINT diagnostic_count');
+    }
   }
   const sum = (re) => Object.entries(out.rowCounts).filter(([k, v]) => re.test(k) && typeof v === 'number').reduce((a, [, v]) => a + v, 0);
+  out.countsComplete = Object.values(out.rowCounts).every((v) => typeof v === 'number');
   out.categories = {
     admin: sum(/admin_/), client: sum(/client_|\.profiles$/), mfa: sum(/mfa/), aiConversation: sum(/ai_conversation/),
     crm: sum(/crm_|lead|contact/), studio: sum(/studio/), innovation: sum(/innovation/),
