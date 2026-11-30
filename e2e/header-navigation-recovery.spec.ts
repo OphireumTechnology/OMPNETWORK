@@ -178,6 +178,8 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
       { path: '/innovation', testId: 'innovation-header' },
     ]) {
       await page.goto(route.path);
+      // Lazy innovation routes must mount before measuring header geometry.
+      await expect(page.getByTestId(route.testId)).toBeVisible();
       for (const zoom of REQUIRED_ZOOM_LEVELS) {
         // NOTE (Phase 07): Playwright does not expose native OS/browser Ctrl+/- page zoom across all engines;
         // this verifies effective CSS viewport reflow of a 1440x900 desktop window at each zoom factor (e.g. 80% -> 1800px).
@@ -186,6 +188,9 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
         await page.setViewportSize({ width: effectiveWidth, height: effectiveHeight });
         const audit = await auditHeaderGeometry(page, route.testId);
         try {
+          expect(audit.docOverflowPx, `${route.path} document overflow at ${effectiveWidth}px`).toBeLessThanOrEqual(0);
+          expect(audit.outOfBoundsItems, `${route.path} out-of-bounds controls at ${effectiveWidth}px`).toEqual([]);
+          expect(audit.visibleInteractiveCount).toBeGreaterThan(0);
           expect(
             audit.collisions,
             `${route.path} collision at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
