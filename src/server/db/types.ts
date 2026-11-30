@@ -281,6 +281,9 @@ export interface DatabaseRepository {
     lastError?: string
   ): Promise<boolean>;
   listRetryableOutbox(limit?: number): Promise<EmailOutboxRecord[]>;
+  listOutboxRecords?(options?: { status?: EmailDeliveryState; limit?: number }): Promise<EmailOutboxRecord[]>;
+  getOutboxRecordById?(id: string): Promise<EmailOutboxRecord | null>;
+  resetOutboxForManualRetry?(id: string): Promise<EmailOutboxRecord | null>;
 
   writeAuditLog(input: Omit<AuditLogRecord, 'id' | 'createdAt'>): Promise<void>;
   listAuditLogs(options: { limit: number; offset: number }): Promise<{

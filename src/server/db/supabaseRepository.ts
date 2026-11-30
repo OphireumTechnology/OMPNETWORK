@@ -499,7 +499,7 @@ export class SupabaseDatabaseRepository implements DatabaseRepository {
     const { data, error } = await db
       .from('notification_records')
       .select('*')
-      .in('status', ['queued', 'failed'])
+      .in('status', ['queued', 'failed', 'retrying'])
       .lt('delivery_attempts', 5)
       .or(`next_retry_at.is.null,next_retry_at.lte.${nowIso}`)
       .order('created_at', { ascending: true })
@@ -509,6 +509,60 @@ export class SupabaseDatabaseRepository implements DatabaseRepository {
       throw new DatabaseUnavailableError(`Failed to list retryable outbox records: ${error.message}`);
     }
     return (data || []).map(mapOutboxRow);
+  }
+
+  async listOutboxRecords(options?: { status?: EmailOutboxRecord['status']; limit?: number }): Promise<EmailOutboxRecord[]> {
+    const db = this.getClient();
+    const limit = Math.min(200, Math.max(1, options?.limit ?? 50));
+    let query = db
+      .from('notification_records')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (options?.status) {
+      query = query.eq('status', options.status);
+    }
+    const { data, error } = await query;
+    if (error) {
+      throw new DatabaseUnavailableError(`Failed to list outbox records: ${error.message}`);
+    }
+    return (data || []).map(mapOutboxRow);
+  }
+
+  async getOutboxRecordById(id: string): Promise<EmailOutboxRecord | null> {
+    const db = this.getClient();
+    const { data, error } = await db
+      .from('notification_records')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) {
+      throw new DatabaseUnavailableError(`Failed to load outbox record: ${error.message}`);
+    }
+    return data ? mapOutboxRow(data) : null;
+  }
+
+  async resetOutboxForManualRetry(id: string): Promise<EmailOutboxRecord | null> {
+    const current = await this.getOutboxRecordById(id);
+    if (!current || ['sent', 'provider_accepted', 'delivered'].includes(current.status)) {
+      return null;
+    }
+    const db = this.getClient();
+    const { data, error } = await db
+      .from('notification_records')
+      .update({
+        status: 'retrying',
+        delivery_attempts: Math.min(current.deliveryAttempts, 4),
+        next_retry_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error || !data) {
+      return null;
+    }
+    return mapOutboxRow(data);
   }
 
   async writeAuditLog(input: Omit<AuditLogRecord, 'id' | 'createdAt'>): Promise<void> {

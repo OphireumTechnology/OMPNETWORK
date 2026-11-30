@@ -159,9 +159,9 @@ describe('Master Recovery 17.0 — Build Hygiene, Complete Migration Verificatio
         const res = await fetch(`${srv.baseUrl}/api/version`);
         assert.equal(res.status, 200);
         const body = (await res.json()) as any;
-        assert.equal(body.migrationsComplete, false, '000–007 without 008–010 must NOT report complete');
-        assert.deepEqual(body.missingMigrations, ['008', '009', '010']);
-        assert.equal(body.migrationCompatibilityStatus, 'incomplete_missing_migrations_008_009_010');
+        assert.equal(body.migrationsComplete, false, '000–007 without 008–011 must NOT report complete');
+        assert.deepEqual(body.missingMigrations, ['008', '009', '010', '011']);
+        assert.equal(body.migrationCompatibilityStatus, 'incomplete_missing_migrations_008_009_010_011');
       } finally {
         await srv.close();
         await close();

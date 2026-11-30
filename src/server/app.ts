@@ -41,6 +41,7 @@ import { buildAdminSessionCookieHeader } from './auth';
 import { DistributedRateLimiter } from './rateLimiter';
 import { CentralKnowledgeService } from './ai/knowledgeService';
 import { EnterpriseAiWorkforceService } from './ai/workforceService';
+import { MultimediaStudioService } from './ai/studioService';
 import { createAdminCommandRouter } from './routes/adminRoutes';
 import { createAiRouter } from './routes/aiRoutes';
 import { createLegalRouter } from './routes/legalRoutes';
@@ -75,6 +76,7 @@ import {
 import { InnovationRepository } from './innovation/innovationRepository';
 import { InnovationAgentService } from './innovation/innovationAgents';
 import { createInnovationRouter } from './innovation/innovationRoutes';
+import { EnterpriseCrmService } from './services/crmService';
 
 export interface AppDependencies {
   db?: DatabaseRepository;
@@ -93,7 +95,7 @@ const APP_STARTED_AT = Date.now();
 const APP_VERSION = process.env.APP_VERSION || process.env.npm_package_version || '1.0.0-rc.2';
 const BUILD_COMMIT_SHA = (process.env.GITHUB_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || 'local-dev').slice(0, 12);
 const BUILD_TIMESTAMP = process.env.BUILD_TIMESTAMP || new Date(APP_STARTED_AT).toISOString();
-const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010'] as const;
+const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011'] as const;
 
 const CATALOG_SUMMARY_FOR_AI = CATALOG_CATEGORIES.filter((c) => c.id !== 'all')
   .map((cat) => {
@@ -236,6 +238,7 @@ export function createApp(deps: AppDependencies = {}): {
   innovationRepo: InnovationRepository;
   innovationAgentService: InnovationAgentService;
   aiGovernance: AiProviderGovernanceService;
+  crmService: EnterpriseCrmService;
   attachLiveVoice: (httpServer: HttpServer) => { close: () => Promise<void> };
   runtimeLifecycle: RuntimeLifecycleState;
   circuitBreakers: CircuitBreakerRegistry;
@@ -683,7 +686,7 @@ export function createApp(deps: AppDependencies = {}): {
           missingMigrations: missing,
           status:
             missing.length === 0
-              ? 'compatible_migrations_000_to_010'
+              ? 'compatible_migrations_000_to_011'
               : `incomplete_missing_migrations_${missing.join('_')}`,
         };
       } catch {
@@ -748,9 +751,9 @@ export function createApp(deps: AppDependencies = {}): {
         const latest = appliedMigrations[appliedMigrations.length - 1];
         if (migrationsComplete) {
           migrationCompatibilityStatus =
-            latest && latest > '010'
-              ? `compatible_migrations_000_to_010_plus_${latest}`
-              : 'compatible_migrations_000_to_010';
+            latest && latest > '011'
+              ? `compatible_migrations_000_to_011_plus_${latest}`
+              : 'compatible_migrations_000_to_011';
         } else {
           migrationCompatibilityStatus = `incomplete_missing_migrations_${missingMigrations.join('_')}`;
         }
@@ -2444,6 +2447,10 @@ Tone & Voice Rules:
     })
   );
 
+  const crmService = new EnterpriseCrmService({
+    pgPool: sharedPgPool || undefined,
+  });
+
   app.use(
     '/api/admin',
     createAdminCommandRouter({
@@ -2454,9 +2461,12 @@ Tone & Voice Rules:
       calendarService,
       workforceService,
       knowledgeService,
+      crmService,
       geminiConfigured: Boolean(ai),
     })
   );
+
+  const studioService = new MultimediaStudioService(sharedPgPool, ai);
 
   app.use(
     '/api/ai',
@@ -2467,6 +2477,7 @@ Tone & Voice Rules:
       knowledgeService,
       aiClient: ai,
       aiGovernance,
+      studioService,
     })
   );
 
@@ -2667,6 +2678,7 @@ Tone & Voice Rules:
     innovationRepo,
     innovationAgentService,
     aiGovernance,
+    crmService,
     attachLiveVoice,
     runtimeLifecycle,
     circuitBreakers,

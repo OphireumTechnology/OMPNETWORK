@@ -1,6 +1,6 @@
-# OPHIREUM NETWORK (`OMPNETWORK`) — Database Migration Register (000–010)
+# OPHIREUM NETWORK (`OMPNETWORK`) — Database Migration Register (000–011)
 
-**Schema Policy**: Strictly append-only, idempotent SQL migrations. Historical migrations `000`–`009` are never rewritten; Master Recovery 17.0 durable multi-replica AI governance additions live cleanly in Migration `010`.
+**Schema Policy**: Strictly append-only, idempotent SQL migrations. Historical migrations `000`–`010` are never rewritten; Master Development 19.0 Enterprise CRM 10-stage pipeline, append-only CRM activity ledger, and durable AI orchestration lease additions live cleanly in Migration `011`.
 
 ## Clean-Room & Upgrade Execution Order
 
@@ -21,9 +21,14 @@ Execute migrations sequentially via `npm run db:migrate` (`scripts/run-migration
     - `public.ai_governance_reservations` (atomic concurrency & budget leases with `expires_at` recovery and actual usage reconciliation).
     - `public.ai_governance_limit_audit` (append-only administrative limit & kill-switch change ledger protected by `SECURITY DEFINER` `SET search_path = public, pg_temp` trigger blocking `UPDATE`/`DELETE`).
     - Strict RLS enabled on all 3 tables with zero `USING (true)` or `WITH CHECK (true)` policies.
+12. `supabase/migrations/011_enterprise_crm_and_orchestration.sql` — Master Development 19.0 Enterprise CRM 10-Stage Sales Pipeline & Durable AI Orchestration Support:
+    - `public.crm_leads` (exact 10-stage CHECK constraint: `new_lead`, `qualified`, `consultation_scheduled`, `discovery_completed`, `proposal_prepared`, `proposal_submitted`, `negotiation`, `won`, `lost`, `customer_onboarding`; qualification score `0`–`100`, owner assignment, follow-up scheduling, estimated budget PHP, division targeting, conversion linkage).
+    - `public.crm_lead_activities` (append-only CRM activity & transition audit ledger protected by `SECURITY DEFINER` `SET search_path = public, pg_temp` trigger `trg_prevent_crm_activity_update` blocking `UPDATE`/`DELETE`).
+    - `public.ai_workforce_job_leases` (priority, idempotency deduplication key, dependency tracking, worker heartbeat, lease expiry, cancellation & DLQ replay metadata).
+    - Strict RLS enabled on all 3 tables (`service_role` policy only, zero `USING (true)` or `WITH CHECK (true)` policies).
 
 ## Verification Status
-- **Real PostgreSQL 16 (PGlite) Migration Chain `000`–`010`, Idempotency (`004`–`010`), RLS, `SECURITY DEFINER`, Maker-Checker DB Constraint, Durable AI Governance & Logical DR Restore Drill**: `COMPLETE_VERIFIED` (`tests/postgres-migrations.test.ts`, `tests/native-postgres-integration.test.ts`, `tests/master-recovery-17.test.ts`).
-- **Complete Runtime Migration Detection (`/api/version` & `/api/ready`)**: Verifies all 11 required versions (`000`–`010`) and reports `incomplete_missing_migrations_*` if any version (including `008`, `009`, `010`) is absent.
+- **Real PostgreSQL 16 (PGlite) Migration Chain `000`–`011`, Idempotency (`004`–`011`), RLS, `SECURITY DEFINER`, Maker-Checker DB Constraint, Durable AI Governance, Append-Only CRM Activity Ledger & Logical DR Restore Drill**: `COMPLETE_VERIFIED` (`tests/postgres-migrations.test.ts`, `tests/native-postgres-integration.test.ts`, `tests/master-recovery-17.test.ts`, `tests/master-development-19.test.ts`).
+- **Complete Runtime Migration Detection (`/api/version` & `/api/ready`)**: Verifies all 12 required versions (`000`–`011`) and reports `incomplete_missing_migrations_*` if any version (including `008`, `009`, `010`, `011`) is absent.
 - **CI Live TCP PostgreSQL 16 + PostgreSQL 18 Matrix**: Configured in `.github/workflows/ci.yml` and `.github/workflows/deploy-pages.yml` (`pgvector/pgvector:pg16` + `postgres:18`); awaiting remote GitHub Actions execution.
 - **Live Staging / Production Database Apply**: `BLOCKED_EXTERNAL_DEPENDENCY` / `OWNER_APPROVAL_REQUIRED` (requires live Railway PostgreSQL access and explicit Founder & CEO release sign-off).

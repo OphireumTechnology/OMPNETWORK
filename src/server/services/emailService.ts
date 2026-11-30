@@ -124,7 +124,18 @@ export class TransactionalEmailService {
     return this.transport.isConfigured;
   }
 
+  private static readonly MAX_DELIVERY_ATTEMPTS = 5;
+
+  private isAlreadyDispatchedOrDelivered(status: EmailOutboxRecord['status']): boolean {
+    return status === 'sent' || status === 'provider_accepted' || status === 'delivered';
+  }
+
   private async dispatchOutboxItem(item: EmailOutboxRecord, correlationId?: string): Promise<EmailOutboxRecord['status']> {
+    // Duplicate-send guard: never re-dispatch messages already accepted by provider or confirmed delivered
+    if (this.isAlreadyDispatchedOrDelivered(item.status)) {
+      return item.status;
+    }
+
     const attemptNumber = item.deliveryAttempts + 1;
     const result = await this.transport.send({
       to: item.recipientEmail,
@@ -143,7 +154,7 @@ export class TransactionalEmailService {
         sentAt: new Date().toISOString(),
         nextRetryAt: null,
       });
-      logStructured('info', 'email_dispatched', {
+      logStructured('info', 'email_dispatched_awaiting_delivery_webhook', {
         correlationId,
         entityType: item.entityType,
         entityReference: item.entityReference,
@@ -170,20 +181,26 @@ export class TransactionalEmailService {
       return 'unconfigured';
     }
 
+    const isDeadLettered = attemptNumber >= TransactionalEmailService.MAX_DELIVERY_ATTEMPTS;
     const backoffMinutes = Math.min(60, Math.pow(2, attemptNumber));
-    const nextRetryAt = new Date(Date.now() + backoffMinutes * 60 * 1000).toISOString();
+    const nextRetryAt = isDeadLettered
+      ? null
+      : new Date(Date.now() + backoffMinutes * 60 * 1000).toISOString();
     await this.db.updateOutboxStatus(item.id, {
       status: 'failed',
       deliveryAttempts: attemptNumber,
-      lastError: result.error,
+      lastError: isDeadLettered
+        ? `Dead-lettered after ${attemptNumber} attempts: ${result.error || 'provider error'}`
+        : result.error,
       nextRetryAt,
     });
-    logStructured('error', 'email_dispatch_failed', {
+    logStructured('error', isDeadLettered ? 'email_dead_lettered' : 'email_dispatch_failed', {
       correlationId,
       entityType: item.entityType,
       entityReference: item.entityReference,
       notificationType: item.notificationType,
       attemptNumber,
+      deadLettered: isDeadLettered,
       error: result.error,
     });
     return 'failed';
@@ -517,10 +534,120 @@ export class TransactionalEmailService {
     const items = await this.db.listRetryableOutbox(limit);
     let processed = 0;
     for (const item of items) {
+      if (this.isAlreadyDispatchedOrDelivered(item.status)) {
+        continue;
+      }
       await this.dispatchOutboxItem(item);
       processed += 1;
     }
     return processed;
+  }
+
+  public async getOutboxOverview(options?: {
+    status?: EmailOutboxRecord['status'];
+    limit?: number;
+  }): Promise<{
+    summary: {
+      total: number;
+      queued: number;
+      dispatched: number;
+      delivered: number;
+      retrying: number;
+      bounced: number;
+      failed: number;
+      deadLettered: number;
+      unconfigured: number;
+      deliveryVerificationNote: string;
+    };
+    records: Array<
+      Omit<EmailOutboxRecord, 'htmlBody' | 'textBody'> & {
+        isDeadLettered: boolean;
+        deliveryPhase: 'queued' | 'dispatched' | 'delivered' | 'bounced' | 'retrying' | 'failed' | 'unconfigured';
+      }
+    >;
+  }> {
+    const allRecords = this.db.listOutboxRecords
+      ? await this.db.listOutboxRecords({ limit: 200 }).catch(() => [])
+      : [];
+    const filtered = options?.status
+      ? allRecords.filter((r) => r.status === options.status)
+      : allRecords;
+    const limit = Math.min(200, Math.max(1, options?.limit ?? 50));
+
+    const summary = {
+      total: allRecords.length,
+      queued: allRecords.filter((r) => r.status === 'queued').length,
+      dispatched: allRecords.filter((r) => r.status === 'sent' || r.status === 'provider_accepted').length,
+      delivered: allRecords.filter((r) => r.status === 'delivered').length,
+      retrying: allRecords.filter((r) => r.status === 'retrying').length,
+      bounced: allRecords.filter((r) => r.status === 'bounced').length,
+      failed: allRecords.filter((r) => r.status === 'failed').length,
+      deadLettered: allRecords.filter(
+        (r) => r.status === 'failed' && r.deliveryAttempts >= TransactionalEmailService.MAX_DELIVERY_ATTEMPTS
+      ).length,
+      unconfigured: allRecords.filter((r) => r.status === 'unconfigured').length,
+      deliveryVerificationNote:
+        'dispatched means provider accepted the API call; delivered is recorded exclusively upon verified provider webhook confirmation.',
+    };
+
+    const records = filtered.slice(0, limit).map(({ htmlBody: _h, textBody: _t, ...rest }) => ({
+      ...rest,
+      isDeadLettered:
+        rest.status === 'failed' && rest.deliveryAttempts >= TransactionalEmailService.MAX_DELIVERY_ATTEMPTS,
+      deliveryPhase:
+        rest.status === 'sent' || rest.status === 'provider_accepted'
+          ? ('dispatched' as const)
+          : rest.status,
+    }));
+
+    return { summary, records };
+  }
+
+  public async requeueAndDispatchOutboxRecord(
+    id: string,
+    correlationId?: string
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    status?: EmailOutboxRecord['status'];
+    record?: Omit<EmailOutboxRecord, 'htmlBody' | 'textBody'>;
+  }> {
+    if (!this.db.getOutboxRecordById || !this.db.resetOutboxForManualRetry) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: 'Durable outbox inspection is unavailable on the active database adapter.',
+      };
+    }
+    const existing = await this.db.getOutboxRecordById(id);
+    if (!existing) {
+      return { ok: false, statusCode: 404, error: 'Outbox email record not found.' };
+    }
+    if (this.isAlreadyDispatchedOrDelivered(existing.status)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Duplicate send blocked: email ${id} is already in "${existing.status}" state.`,
+      };
+    }
+    const reset = await this.db.resetOutboxForManualRetry(id);
+    if (!reset) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Email record could not be transitioned into retrying state.',
+      };
+    }
+    const newStatus = await this.dispatchOutboxItem(reset, correlationId);
+    const refreshed = (await this.db.getOutboxRecordById(id)) || reset;
+    const { htmlBody: _h, textBody: _t, ...safeRecord } = refreshed;
+    return {
+      ok: true,
+      statusCode: 200,
+      status: newStatus,
+      record: safeRecord,
+    };
   }
 
   private async enqueuePortalTransactionalEmail(input: {

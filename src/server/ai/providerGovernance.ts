@@ -98,11 +98,132 @@ const SCOPE_KEY_PATTERN = /^[a-zA-Z0-9:._-]{1,64}$/;
 export const SUPPORTED_GEMINI_MODELS = Object.freeze({
   textPrimary: process.env.GEMINI_TEXT_MODEL || 'gemini-4-hydrogen',
   textReasoning: process.env.GEMINI_REASONING_MODEL || 'gemini-4-neon',
+  deepReasoning: process.env.GEMINI_DEEP_REASONING_MODEL || 'gemini-4-carbon',
   liveVoice: process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live',
   transcription: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-3.5-transcribe',
   tts: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts',
   embedding: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2',
+  imageGeneration: process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image',
+  imageHighQuality: process.env.GEMINI_HQ_IMAGE_MODEL || 'gemini-nano-banana-2.1',
+  videoGeneration: process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash',
 });
+
+export type GeminiCapability =
+  | 'text_generation'
+  | 'structured_output'
+  | 'tool_calling'
+  | 'deep_reasoning'
+  | 'live_voice'
+  | 'speech_transcription'
+  | 'speech_synthesis'
+  | 'embeddings'
+  | 'image_generation'
+  | 'video_generation';
+
+export interface GeminiCapabilitySpec {
+  capability: GeminiCapability;
+  primaryModel: string;
+  fallbackModel: string | null;
+  requiresPaidTier: boolean;
+  apiSurface: 'models.generateContent' | 'live.connect' | 'models.embedContent' | 'interactions.create';
+  deprecatedSamplingParamsForbidden: boolean;
+}
+
+export const GEMINI_CAPABILITY_MATRIX: Readonly<Record<GeminiCapability, GeminiCapabilitySpec>> = Object.freeze({
+  text_generation: {
+    capability: 'text_generation',
+    primaryModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.textReasoning,
+    requiresPaidTier: false,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: true,
+  },
+  structured_output: {
+    capability: 'structured_output',
+    primaryModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.textReasoning,
+    requiresPaidTier: false,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: true,
+  },
+  tool_calling: {
+    capability: 'tool_calling',
+    primaryModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.textReasoning,
+    requiresPaidTier: false,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: true,
+  },
+  deep_reasoning: {
+    capability: 'deep_reasoning',
+    primaryModel: SUPPORTED_GEMINI_MODELS.textReasoning,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+    requiresPaidTier: true,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: true,
+  },
+  live_voice: {
+    capability: 'live_voice',
+    primaryModel: SUPPORTED_GEMINI_MODELS.liveVoice,
+    fallbackModel: null,
+    requiresPaidTier: false,
+    apiSurface: 'live.connect',
+    deprecatedSamplingParamsForbidden: false,
+  },
+  speech_transcription: {
+    capability: 'speech_transcription',
+    primaryModel: SUPPORTED_GEMINI_MODELS.transcription,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.textPrimary,
+    requiresPaidTier: false,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: false,
+  },
+  speech_synthesis: {
+    capability: 'speech_synthesis',
+    primaryModel: SUPPORTED_GEMINI_MODELS.tts,
+    fallbackModel: null,
+    requiresPaidTier: false,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: false,
+  },
+  embeddings: {
+    capability: 'embeddings',
+    primaryModel: SUPPORTED_GEMINI_MODELS.embedding,
+    fallbackModel: null,
+    requiresPaidTier: false,
+    apiSurface: 'models.embedContent',
+    deprecatedSamplingParamsForbidden: false,
+  },
+  image_generation: {
+    capability: 'image_generation',
+    primaryModel: SUPPORTED_GEMINI_MODELS.imageGeneration,
+    fallbackModel: SUPPORTED_GEMINI_MODELS.imageHighQuality,
+    requiresPaidTier: true,
+    apiSurface: 'models.generateContent',
+    deprecatedSamplingParamsForbidden: false,
+  },
+  video_generation: {
+    capability: 'video_generation',
+    primaryModel: SUPPORTED_GEMINI_MODELS.videoGeneration,
+    fallbackModel: null,
+    requiresPaidTier: true,
+    apiSurface: 'interactions.create',
+    deprecatedSamplingParamsForbidden: false,
+  },
+});
+
+export function resolveModelForCapability(
+  capability: GeminiCapability,
+  options?: { preferFallback?: boolean }
+): {
+  capability: GeminiCapability;
+  model: string;
+  spec: GeminiCapabilitySpec;
+} {
+  const spec = GEMINI_CAPABILITY_MATRIX[capability];
+  const model = options?.preferFallback && spec.fallbackModel ? spec.fallbackModel : spec.primaryModel;
+  return { capability, model, spec };
+}
 
 function parseEnvNumber(
   raw: string | undefined,

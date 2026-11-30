@@ -20,6 +20,7 @@ const MIGRATION_FILES = [
   '008_ai_innovation_network.sql',
   '009_ai_innovation_network_v2.sql',
   '010_durable_ai_governance.sql',
+  '011_enterprise_crm_and_orchestration.sql',
 ];
 
 async function bootstrapSupabaseFixtures(pg: PGlite) {
@@ -132,6 +133,7 @@ describe('Real PostgreSQL 16 Migration Chain (000–010), RLS, Storage, Atomic R
       '008_ai_innovation_network.sql',
       '009_ai_innovation_network_v2.sql',
       '010_durable_ai_governance.sql',
+      '011_enterprise_crm_and_orchestration.sql',
     ]) {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, idempFile), 'utf8');
       await pg.exec(sql);

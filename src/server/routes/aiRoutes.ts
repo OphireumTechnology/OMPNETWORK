@@ -9,7 +9,12 @@ import {
 } from '../ai/brandingConfidentiality';
 import { DatabaseRepository } from '../db/types';
 import { sanitizePlainText } from '../validation';
-import { AiProviderGovernanceService, SUPPORTED_GEMINI_MODELS } from '../ai/providerGovernance';
+import {
+  AiProviderGovernanceService,
+  GEMINI_CAPABILITY_MATRIX,
+  SUPPORTED_GEMINI_MODELS,
+} from '../ai/providerGovernance';
+import { MultimediaStudioService, StudioMediaKind, StudioProductionProject } from '../ai/studioService';
 
 const VALID_KB_CATEGORIES: KnowledgeDocumentRecord['category'][] = [
   'company_policy',
@@ -28,9 +33,11 @@ export function createAiRouter(deps: {
   knowledgeService: CentralKnowledgeService;
   aiClient: GoogleGenAI | null;
   aiGovernance?: AiProviderGovernanceService;
+  studioService?: MultimediaStudioService;
 }): Router {
   const router = Router();
   const { authService, db, workforceService, knowledgeService, aiClient, aiGovernance } = deps;
+  const studioService = deps.studioService ?? new MultimediaStudioService(null, aiClient);
 
   const audit = async (
     req: AuthenticatedAdminRequest,
@@ -149,6 +156,21 @@ export function createAiRouter(deps: {
       res.status(400).json({ success: false, error: 'prompt is required.' });
       return;
     }
+    const rawPriority = sanitizePlainText(req.body?.priority, 20).toLowerCase();
+    const priority = (['low', 'normal', 'high', 'critical'].includes(rawPriority) ? rawPriority : 'normal') as
+      | 'low'
+      | 'normal'
+      | 'high'
+      | 'critical';
+    const idempotencyKey = sanitizePlainText(req.body?.idempotencyKey, 120) || undefined;
+    const dependsOnJobIds = Array.isArray(req.body?.dependsOnJobIds)
+      ? req.body.dependsOnJobIds.map((id: unknown) => sanitizePlainText(id, 80)).filter(Boolean)
+      : undefined;
+    const maxAttempts =
+      typeof req.body?.maxAttempts === 'number' && Number.isFinite(req.body.maxAttempts)
+        ? Math.floor(req.body.maxAttempts)
+        : undefined;
+
     const job = workforceService.enqueueJob({
       agentCode: agent.code,
       actor: admin.email,
@@ -156,11 +178,108 @@ export function createAiRouter(deps: {
       prompt,
       context: req.body?.context && typeof req.body.context === 'object' ? req.body.context : undefined,
       tenantScope: sanitizePlainText(req.body?.tenantScope, 80) || 'ophireum_internal',
+      priority,
+      idempotencyKey,
+      dependsOnJobIds,
+      maxAttempts,
     });
-    await audit(req, `ai_job_enqueued:${agent.code}`, 'ai_workforce_job_queue', job.id, {
-      actionHash: job.actionHash,
+    if (!job.deduplicated) {
+      await audit(req, `ai_job_enqueued:${agent.code}`, 'ai_workforce_job_queue', job.id, {
+        actionHash: job.actionHash,
+        priority: job.priority,
+        idempotencyKey: job.idempotencyKey,
+        dependsOnCount: job.dependsOnJobIds.length,
+      });
+    }
+    res.status(job.deduplicated ? 200 : 202).json({
+      success: true,
+      deduplicated: Boolean(job.deduplicated),
+      job,
     });
-    res.status(202).json({ success: true, job });
+  });
+
+  router.post('/jobs/claim', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+    const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
+    const leaseSeconds =
+      typeof req.body?.leaseSeconds === 'number' && Number.isFinite(req.body.leaseSeconds)
+        ? Math.max(10, Math.min(600, Math.floor(req.body.leaseSeconds)))
+        : 60;
+    const job = workforceService.claimNextJob(workerId, leaseSeconds);
+    if (!job) {
+      res.status(200).json({ success: true, job: null });
+      return;
+    }
+    await audit(req, `ai_job_claimed:${job.agentCode}`, 'ai_workforce_job_queue', job.id, {
+      workerId,
+      leaseExpiresAt: job.leaseExpiresAt,
+      attemptCount: job.attemptCount,
+    });
+    res.status(200).json({ success: true, job });
+  });
+
+  router.post('/jobs/:id/heartbeat', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+    const jobId = sanitizePlainText(req.params.id, 80);
+    const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
+    const leaseSeconds =
+      typeof req.body?.leaseSeconds === 'number' && Number.isFinite(req.body.leaseSeconds)
+        ? Math.max(10, Math.min(600, Math.floor(req.body.leaseSeconds)))
+        : 60;
+    const result = workforceService.heartbeatJob(jobId, workerId, leaseSeconds);
+    if (result.error || !result.job) {
+      res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      return;
+    }
+    res.status(200).json({ success: true, job: result.job });
+  });
+
+  router.post('/jobs/:id/process', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+    const jobId = sanitizePlainText(req.params.id, 80);
+    const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
+    const result = await workforceService.processJob(jobId, workerId);
+    if (result.error && !result.job) {
+      res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      return;
+    }
+    await audit(req, `ai_job_processed:${result.job?.agentCode || 'unknown'}`, 'ai_workforce_job_queue', jobId, {
+      workerId,
+      executionState: result.job?.executionState,
+      executionId: result.execution?.id,
+      deadLetterId: result.deadLetter?.id,
+    });
+    res.status(result.error ? result.statusCode || 500 : 200).json({
+      success: !result.error,
+      job: result.job,
+      execution: result.execution,
+      deadLetter: result.deadLetter,
+      error: result.error,
+    });
+  });
+
+  router.post('/jobs/:id/cancel', authService.requirePermission('ai.approve'), async (req: AuthenticatedAdminRequest, res: Response) => {
+    const jobId = sanitizePlainText(req.params.id, 80);
+    const reason = sanitizePlainText(req.body?.reason, 300) || undefined;
+    const result = workforceService.cancelJob(jobId, req.adminUser!.email, reason);
+    if (result.error || !result.job) {
+      res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      return;
+    }
+    await audit(req, `ai_job_cancelled:${result.job.agentCode}`, 'ai_workforce_job_queue', jobId, {
+      reason: result.job.cancelReason,
+    });
+    res.status(200).json({ success: true, job: result.job });
+  });
+
+  router.post('/jobs/dead-letters/:id/replay', authService.requirePermission('ai.approve'), async (req: AuthenticatedAdminRequest, res: Response) => {
+    const dlqId = sanitizePlainText(req.params.id, 80);
+    const result = workforceService.replayDeadLetter(dlqId, req.adminUser!.email);
+    if (result.error || !result.job) {
+      res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      return;
+    }
+    await audit(req, `ai_dead_letter_replayed:${result.job.agentCode}`, 'ai_workforce_job_queue', result.job.id, {
+      deadLetterId: dlqId,
+    });
+    res.status(200).json({ success: true, job: result.job });
   });
 
   router.post(
@@ -585,6 +704,186 @@ export function createAiRouter(deps: {
       citations: kbHits.map((h) => h.citationLabel),
     });
   });
+
+  // Centralized Capability-Based Gemini Model Registry (Phase 05)
+  router.get(
+    '/models/capabilities',
+    authService.requirePermission('ai.read'),
+    (_req: AuthenticatedAdminRequest, res: Response) => {
+      res.status(200).json({
+        success: true,
+        providerConfigured: Boolean(aiClient),
+        activeModels: SUPPORTED_GEMINI_MODELS,
+        capabilities: Object.values(GEMINI_CAPABILITY_MATRIX),
+        studioAdapters: studioService.getProviderAdapterStatus(),
+      });
+    }
+  );
+
+  // Multimedia Production Studio Workflow Routes (Phase 09)
+  router.get(
+    '/studio/projects',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const projects = await studioService.listProjects();
+      res.status(200).json({
+        success: true,
+        total: projects.length,
+        adapters: studioService.getProviderAdapterStatus(),
+        projects,
+      });
+    }
+  );
+
+  router.post(
+    '/studio/projects',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const title = sanitizePlainText(req.body?.title, 160);
+      const clientOrganization = sanitizePlainText(req.body?.clientOrganization, 160);
+      const creativeBrief = sanitizePlainText(req.body?.creativeBrief, 3000);
+      if (!title || !clientOrganization || !creativeBrief || creativeBrief.length < 10) {
+        res.status(400).json({
+          success: false,
+          error: 'title, clientOrganization, and creativeBrief (min 10 chars) are required.',
+        });
+        return;
+      }
+      const allowedFormats: StudioProductionProject['targetFormat'][] = [
+        '16:9_commercial',
+        '9:16_social_reel',
+        '1:1_brand_kit',
+        'podcast_audio',
+        'web_interactive',
+      ];
+      const rawFormat = sanitizePlainText(req.body?.targetFormat, 40) as StudioProductionProject['targetFormat'];
+      const project = await studioService.createProject({
+        title,
+        clientOrganization,
+        division: sanitizePlainText(req.body?.division, 120) || undefined,
+        creativeBrief,
+        targetFormat: allowedFormats.includes(rawFormat) ? rawFormat : '16:9_commercial',
+        durationTargetSeconds:
+          typeof req.body?.durationTargetSeconds === 'number' ? req.body.durationTargetSeconds : 45,
+        createdBy: req.adminUser!.email,
+      });
+      await audit(req, 'studio_project_created', 'studio_production_projects', project.id, {
+        referenceCode: project.referenceCode,
+        targetFormat: project.targetFormat,
+      });
+      res.status(201).json({ success: true, project });
+    }
+  );
+
+  router.get(
+    '/studio/projects/:id',
+    authService.requirePermission('ai.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const project = await studioService.getProject(sanitizePlainText(req.params.id, 80));
+      if (!project) {
+        res.status(404).json({ success: false, error: 'Studio production project not found.' });
+        return;
+      }
+      res.status(200).json({ success: true, project });
+    }
+  );
+
+  router.post(
+    '/studio/projects/:id/assets',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.id, 80);
+      const allowedKinds: StudioMediaKind[] = [
+        'script',
+        'storyboard',
+        'image',
+        'video',
+        'voiceover',
+        'subtitles',
+        'master_export',
+      ];
+      const rawKind = sanitizePlainText(req.body?.kind, 30) as StudioMediaKind;
+      const title = sanitizePlainText(req.body?.title, 160);
+      if (!allowedKinds.includes(rawKind) || !title) {
+        res.status(400).json({ success: false, error: 'Valid kind and title are required.' });
+        return;
+      }
+      const outcome = await studioService.registerAssetOrRenderJob({
+        projectId,
+        kind: rawKind,
+        title,
+        mimeType: sanitizePlainText(req.body?.mimeType, 80) || undefined,
+        storageKey: sanitizePlainText(req.body?.storageKey, 240) || undefined,
+        contentSeed: sanitizePlainText(req.body?.contentSeed, 500) || undefined,
+        notes: sanitizePlainText(req.body?.notes, 500) || undefined,
+        actor: req.adminUser!.email,
+      });
+      if (outcome.error || !outcome.project) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'studio_asset_registered', 'studio_production_projects', projectId, {
+        kind: rawKind,
+        version: outcome.asset?.version,
+        jobStatus: outcome.job?.status,
+      });
+      res.status(201).json({
+        success: true,
+        project: outcome.project,
+        asset: outcome.asset,
+        job: outcome.job,
+      });
+    }
+  );
+
+  router.post(
+    '/studio/projects/:id/subtitles',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.id, 80);
+      const outcome = await studioService.generateSubtitles(projectId, req.adminUser!.email);
+      if (outcome.error || !outcome.project) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'studio_subtitles_generated', 'studio_production_projects', projectId, {
+        version: outcome.asset?.version,
+      });
+      res.status(201).json({
+        success: true,
+        project: outcome.project,
+        srt: outcome.srt,
+        asset: outcome.asset,
+      });
+    }
+  );
+
+  router.post(
+    '/studio/projects/:id/approve',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const projectId = sanitizePlainText(req.params.id, 80);
+      const rawDecision = sanitizePlainText(req.body?.decision, 30);
+      if (rawDecision !== 'approved' && rawDecision !== 'changes_requested') {
+        res.status(400).json({ success: false, error: 'decision must be "approved" or "changes_requested".' });
+        return;
+      }
+      const outcome = await studioService.decideProductionApproval({
+        projectId,
+        decision: rawDecision,
+        actor: req.adminUser!.email,
+        note: sanitizePlainText(req.body?.note, 500) || undefined,
+      });
+      if (outcome.error || !outcome.project) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, `studio_project_${rawDecision}`, 'studio_production_projects', projectId, {
+        deliveryReady: outcome.project.deliveryReady,
+      });
+      res.status(200).json({ success: true, project: outcome.project });
+    }
+  );
 
   return router;
 }

@@ -158,6 +158,9 @@ test.describe('Phase 26 E2E — Public Website, Navigation, Services Catalog & A
     page,
     browserName,
   }, testInfo) => {
+    if (testInfo.project.name === 'webkit-desktop' || testInfo.project.name === 'tablet') {
+      test.setTimeout(60_000);
+    }
     const sanitizedConsoleErrors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') {

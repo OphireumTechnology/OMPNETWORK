@@ -550,7 +550,7 @@ export class PostgresDatabaseRepository implements DatabaseRepository {
     try {
       const { rows } = await this.pool.query(
         `SELECT * FROM public.notification_records
-         WHERE status IN ('queued', 'failed')
+         WHERE status IN ('queued', 'failed', 'retrying')
            AND delivery_attempts < 5
            AND (next_retry_at IS NULL OR next_retry_at <= NOW())
          ORDER BY created_at ASC
@@ -560,6 +560,63 @@ export class PostgresDatabaseRepository implements DatabaseRepository {
       return rows.map(mapOutboxRow);
     } catch (err: any) {
       throw new DatabaseUnavailableError(`Failed to list retryable outbox records: ${err?.message}`);
+    }
+  }
+
+  async listOutboxRecords(options?: { status?: EmailOutboxRecord['status']; limit?: number }): Promise<EmailOutboxRecord[]> {
+    this.assertConfigured();
+    const limit = Math.min(200, Math.max(1, options?.limit ?? 50));
+    try {
+      const { rows } = options?.status
+        ? await this.pool.query(
+            `SELECT * FROM public.notification_records
+             WHERE status = $1
+             ORDER BY created_at DESC
+             LIMIT $2`,
+            [options.status, limit]
+          )
+        : await this.pool.query(
+            `SELECT * FROM public.notification_records
+             ORDER BY created_at DESC
+             LIMIT $1`,
+            [limit]
+          );
+      return rows.map(mapOutboxRow);
+    } catch (err: any) {
+      throw new DatabaseUnavailableError(`Failed to list outbox records: ${err?.message}`);
+    }
+  }
+
+  async getOutboxRecordById(id: string): Promise<EmailOutboxRecord | null> {
+    this.assertConfigured();
+    try {
+      const { rows } = await this.pool.query(
+        'SELECT * FROM public.notification_records WHERE id = $1 LIMIT 1',
+        [id]
+      );
+      return rows[0] ? mapOutboxRow(rows[0]) : null;
+    } catch (err: any) {
+      throw new DatabaseUnavailableError(`Failed to load outbox record: ${err?.message}`);
+    }
+  }
+
+  async resetOutboxForManualRetry(id: string): Promise<EmailOutboxRecord | null> {
+    this.assertConfigured();
+    try {
+      const { rows } = await this.pool.query(
+        `UPDATE public.notification_records
+         SET status = 'retrying',
+             delivery_attempts = LEAST(delivery_attempts, 4),
+             next_retry_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1
+           AND status IN ('queued', 'failed', 'retrying', 'bounced', 'unconfigured')
+         RETURNING *`,
+        [id]
+      );
+      return rows[0] ? mapOutboxRow(rows[0]) : null;
+    } catch (err: any) {
+      throw new DatabaseUnavailableError(`Failed to reset outbox record for retry: ${err?.message}`);
     }
   }
 

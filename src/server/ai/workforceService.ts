@@ -89,6 +89,15 @@ export type WorkforceExecutionState =
   | 'BLOCKED_EXTERNAL_DEPENDENCY'
   | 'DEGRADED_FALLBACK';
 
+export type WorkforceJobPriority = 'low' | 'normal' | 'high' | 'critical';
+
+const PRIORITY_WEIGHT: Record<WorkforceJobPriority, number> = {
+  critical: 4,
+  high: 3,
+  normal: 2,
+  low: 1,
+};
+
 export interface WorkforceJobRecord {
   id: string;
   executionId: string;
@@ -99,13 +108,22 @@ export interface WorkforceJobRecord {
   prompt: string;
   context?: Record<string, unknown>;
   actionHash: string;
+  priority: WorkforceJobPriority;
+  idempotencyKey?: string;
+  dependsOnJobIds: string[];
   executionState: WorkforceExecutionState;
   attemptCount: number;
   maxAttempts: number;
   workerId?: string;
   leaseExpiresAt?: string;
+  heartbeatAt?: string;
   nextRunAt: string;
   lastError?: string;
+  resultExecutionId?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
+  completedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -604,8 +622,25 @@ export class EnterpriseAiWorkforceService {
     context?: Record<string, unknown>;
     tenantScope?: string;
     maxAttempts?: number;
-  }): WorkforceJobRecord {
+    priority?: WorkforceJobPriority;
+    idempotencyKey?: string;
+    dependsOnJobIds?: string[];
+  }): WorkforceJobRecord & { deduplicated?: boolean } {
+    const cleanIdempotencyKey = input.idempotencyKey?.trim().slice(0, 120) || undefined;
+    if (cleanIdempotencyKey) {
+      const existing = this.jobQueue.find((j) => j.idempotencyKey === cleanIdempotencyKey);
+      if (existing) {
+        return { ...existing, deduplicated: true };
+      }
+    }
+
     const now = new Date().toISOString();
+    const priority: WorkforceJobPriority =
+      input.priority && input.priority in PRIORITY_WEIGHT ? input.priority : 'normal';
+    const dependsOnJobIds = Array.isArray(input.dependsOnJobIds)
+      ? Array.from(new Set(input.dependsOnJobIds.map((id) => String(id).trim()).filter(Boolean))).slice(0, 20)
+      : [];
+
     const job: WorkforceJobRecord = {
       id: crypto.randomUUID(),
       executionId: crypto.randomUUID(),
@@ -616,6 +651,9 @@ export class EnterpriseAiWorkforceService {
       prompt: input.prompt.trim(),
       context: input.context,
       actionHash: computeActionHash(input.agentCode, input.prompt, input.context),
+      priority,
+      idempotencyKey: cleanIdempotencyKey,
+      dependsOnJobIds,
       executionState: 'QUEUED',
       attemptCount: 0,
       maxAttempts: Math.max(1, Math.min(5, input.maxAttempts ?? 3)),
@@ -624,23 +662,165 @@ export class EnterpriseAiWorkforceService {
       updatedAt: now,
     };
     this.jobQueue.push(job);
-    return { ...job };
+    return { ...job, deduplicated: false };
+  }
+
+  private areJobDependenciesSatisfied(job: WorkforceJobRecord): boolean {
+    if (!job.dependsOnJobIds || job.dependsOnJobIds.length === 0) return true;
+    return job.dependsOnJobIds.every((depId) => {
+      const dep = this.jobQueue.find((j) => j.id === depId);
+      return Boolean(dep && (dep.executionState === 'SUCCEEDED' || dep.executionState === 'DEGRADED_FALLBACK'));
+    });
   }
 
   claimNextJob(workerId: string, leaseSeconds = 60, nowMs = Date.now()): WorkforceJobRecord | null {
-    const candidate = this.jobQueue.find(
-      (j) =>
-        ((j.executionState === 'QUEUED' || j.executionState === 'RETRY_SCHEDULED') &&
-          Date.parse(j.nextRunAt) <= nowMs) ||
-        (j.executionState === 'RUNNING' && j.leaseExpiresAt && Date.parse(j.leaseExpiresAt) < nowMs)
-    );
+    const eligible = this.jobQueue
+      .filter(
+        (j) =>
+          this.areJobDependenciesSatisfied(j) &&
+          (((j.executionState === 'QUEUED' || j.executionState === 'RETRY_SCHEDULED') &&
+            Date.parse(j.nextRunAt) <= nowMs) ||
+            (j.executionState === 'RUNNING' && j.leaseExpiresAt && Date.parse(j.leaseExpiresAt) < nowMs))
+      )
+      .sort((a, b) => {
+        const prioDiff = PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+        if (prioDiff !== 0) return prioDiff;
+        return a.nextRunAt.localeCompare(b.nextRunAt);
+      });
+
+    const candidate = eligible[0];
     if (!candidate) return null;
     candidate.executionState = 'RUNNING';
     candidate.workerId = workerId;
     candidate.attemptCount += 1;
+    candidate.heartbeatAt = new Date(nowMs).toISOString();
     candidate.leaseExpiresAt = new Date(nowMs + Math.max(10, leaseSeconds) * 1000).toISOString();
     candidate.updatedAt = new Date(nowMs).toISOString();
     return { ...candidate };
+  }
+
+  heartbeatJob(
+    jobId: string,
+    workerId: string,
+    extendLeaseSeconds = 60,
+    nowMs = Date.now()
+  ): { job?: WorkforceJobRecord; error?: string; statusCode?: number } {
+    const job = this.jobQueue.find((j) => j.id === jobId);
+    if (!job) return { error: 'Workforce job not found.', statusCode: 404 };
+    if (job.executionState !== 'RUNNING') {
+      return { error: `Job is in state "${job.executionState}" and cannot accept heartbeats.`, statusCode: 409 };
+    }
+    if (job.workerId !== workerId) {
+      return { error: `Job lease is owned by worker "${job.workerId}", not "${workerId}".`, statusCode: 409 };
+    }
+    job.heartbeatAt = new Date(nowMs).toISOString();
+    job.leaseExpiresAt = new Date(nowMs + Math.max(10, Math.min(600, extendLeaseSeconds)) * 1000).toISOString();
+    job.updatedAt = job.heartbeatAt;
+    return { job: { ...job } };
+  }
+
+  cancelJob(
+    jobId: string,
+    actor: string,
+    reason?: string
+  ): { job?: WorkforceJobRecord; error?: string; statusCode?: number } {
+    const job = this.jobQueue.find((j) => j.id === jobId);
+    if (!job) return { error: 'Workforce job not found.', statusCode: 404 };
+    if (['SUCCEEDED', 'DEGRADED_FALLBACK', 'FAILED', 'CANCELLED'].includes(job.executionState)) {
+      return { error: `Job is already in terminal state "${job.executionState}".`, statusCode: 409 };
+    }
+    const now = new Date().toISOString();
+    job.executionState = 'CANCELLED';
+    job.cancelledAt = now;
+    job.cancelledBy = actor;
+    job.cancelReason = (reason || 'Cancelled by authorized operator').trim().slice(0, 300);
+    job.leaseExpiresAt = undefined;
+    job.completedAt = now;
+    job.updatedAt = now;
+    return { job: { ...job } };
+  }
+
+  async processJob(
+    jobId: string,
+    workerId: string
+  ): Promise<{
+    job?: WorkforceJobRecord;
+    execution?: AgentExecutionRecord;
+    deadLetter?: WorkforceDeadLetterRecord;
+    error?: string;
+    statusCode?: number;
+  }> {
+    const job = this.jobQueue.find((j) => j.id === jobId);
+    if (!job) return { error: 'Workforce job not found.', statusCode: 404 };
+    if (job.executionState !== 'RUNNING') {
+      return { error: `Job must be claimed (RUNNING) before processing; current state is "${job.executionState}".`, statusCode: 409 };
+    }
+    if (job.workerId !== workerId) {
+      return { error: `Job lease belongs to worker "${job.workerId}", not "${workerId}".`, statusCode: 409 };
+    }
+
+    const result = await this.executeAgent({
+      agentCode: job.agentCode,
+      actor: job.actor,
+      actorRole: job.actorRole,
+      prompt: job.prompt,
+      context: job.context,
+      tenantScope: job.tenantScope,
+    });
+
+    if (result.error || !result.execution) {
+      const failed = this.failOrRetryJob(job.id, result.error || 'Workforce job execution failed');
+      return {
+        job: failed.job,
+        deadLetter: failed.deadLetter,
+        error: result.error,
+        statusCode: result.statusCode || 500,
+      };
+    }
+
+    const now = new Date().toISOString();
+    job.resultExecutionId = result.execution.id;
+    job.leaseExpiresAt = undefined;
+    job.updatedAt = now;
+
+    if (result.execution.status === 'pending_approval') {
+      job.executionState = 'WAITING_FOR_APPROVAL';
+    } else if (result.execution.status === 'failed') {
+      const failed = this.failOrRetryJob(job.id, result.execution.errorMessage || 'Agent execution failed');
+      return { job: failed.job, execution: result.execution, deadLetter: failed.deadLetter };
+    } else {
+      job.executionState = result.execution.executionState;
+      job.completedAt = now;
+    }
+
+    return { job: { ...job }, execution: result.execution };
+  }
+
+  replayDeadLetter(
+    deadLetterId: string,
+    actor: string
+  ): { job?: WorkforceJobRecord; error?: string; statusCode?: number } {
+    const dlqIdx = this.deadLetters.findIndex((d) => d.id === deadLetterId);
+    if (dlqIdx < 0) return { error: 'Dead-letter record not found.', statusCode: 404 };
+    const dlq = this.deadLetters[dlqIdx];
+    const originalJob = this.jobQueue.find((j) => j.id === dlq.jobId);
+    if (!originalJob) return { error: 'Originating workforce job record not found.', statusCode: 404 };
+
+    const now = new Date().toISOString();
+    originalJob.executionState = 'QUEUED';
+    originalJob.attemptCount = 0;
+    originalJob.lastError = undefined;
+    originalJob.workerId = undefined;
+    originalJob.leaseExpiresAt = undefined;
+    originalJob.nextRunAt = now;
+    originalJob.updatedAt = now;
+    originalJob.context = {
+      ...(originalJob.context || {}),
+      replayedBy: actor,
+      replayedAt: now,
+    };
+    this.deadLetters.splice(dlqIdx, 1);
+    return { job: { ...originalJob } };
   }
 
   failOrRetryJob(jobId: string, failureReason: string): { job?: WorkforceJobRecord; deadLetter?: WorkforceDeadLetterRecord } {
@@ -656,6 +836,8 @@ export class EnterpriseAiWorkforceService {
       return { job: { ...job } };
     }
     job.executionState = 'FAILED';
+    job.leaseExpiresAt = undefined;
+    job.completedAt = now.toISOString();
     const dlq: WorkforceDeadLetterRecord = {
       id: crypto.randomUUID(),
       jobId: job.id,
@@ -1095,13 +1277,67 @@ export class EnterpriseAiWorkforceService {
         break;
       }
       case 'A06': {
+        const deliverableId = typeof context?.deliverableId === 'string' ? context.deliverableId.trim() : '';
+        const qaEvidence =
+          context?.qaEvidence && typeof context.qaEvidence === 'object'
+            ? (context.qaEvidence as Record<string, unknown>)
+            : null;
+        const requiredGates = [
+          { key: 'brandFidelity', label: 'Brand palette & logo fidelity' },
+          { key: 'exportSpec', label: 'Resolution & codec export spec' },
+          { key: 'copyLegalCheck', label: 'Copy accuracy & legal disclaimer check' },
+          { key: 'revisionAllowance', label: 'Revision allowance verification' },
+        ];
+        const evaluatedGates = requiredGates.map((gate) => ({
+          gate: gate.key,
+          label: gate.label,
+          status: qaEvidence?.[gate.key] === true ? 'passed' : qaEvidence?.[gate.key] === false ? 'failed' : 'unverified',
+        }));
+        const missingEvidence: string[] = [];
+        const blockingFindings: string[] = [];
+        if (!deliverableId) {
+          missingEvidence.push('deliverableId is required to bind QA sign-off to a real deliverable record.');
+        }
+        for (const g of evaluatedGates) {
+          if (g.status === 'unverified') missingEvidence.push(`Unverified QA gate: ${g.label}`);
+          if (g.status === 'failed') blockingFindings.push(`Failed QA gate: ${g.label}`);
+        }
+        const revisionCount = typeof context?.revisionCount === 'number' ? context.revisionCount : null;
+        const revisionLimit = typeof context?.revisionLimit === 'number' ? context.revisionLimit : null;
+        const openRevisions = typeof context?.openRevisions === 'number' ? context.openRevisions : null;
+        if (revisionCount !== null && revisionLimit !== null && revisionCount > revisionLimit) {
+          blockingFindings.push(`Revision count (${revisionCount}) exceeds contractual limit (${revisionLimit}).`);
+        }
+        if (openRevisions !== null && openRevisions > 0) {
+          blockingFindings.push(`${openRevisions} open client revision request(s) remain unresolved.`);
+        }
+        const signOffReady =
+          Boolean(deliverableId) &&
+          missingEvidence.length === 0 &&
+          blockingFindings.length === 0 &&
+          evaluatedGates.every((g) => g.status === 'passed');
+
         structuredData = {
-          qaChecks: ['Brand palette & logo fidelity', 'Resolution & codec export spec', 'Copy accuracy & legal disclaimer check', 'Revision allowance verification'],
-          revisionPolicyCompliance: 'Package revision caps enforced server-side with zero silent credit deductions.',
-          signOffReady: true,
+          deliverableId: deliverableId || null,
+          qaChecks: evaluatedGates,
+          revisionPolicyCompliance:
+            revisionCount !== null && revisionLimit !== null
+              ? `${revisionCount}/${revisionLimit} revision rounds consumed; package revision caps enforced server-side.`
+              : 'Revision usage not supplied in request context; verify against project record before sign-off.',
+          missingEvidence,
+          blockingFindings,
+          signOffReady,
+          inspectedAt: new Date().toISOString(),
         };
-        summary = `QA & revision checklist compiled across 4 production quality gates.`;
-        actionItems = ['Confirm revision count against package allowance', 'Upload signed QA deliverable to Client File Center'];
+        summary = signOffReady
+          ? `QA review PASSED all 4 verified quality gates for deliverable ${deliverableId}; ready for authorized human sign-off.`
+          : `QA review NOT sign-off ready: ${blockingFindings.length} blocking finding(s), ${missingEvidence.length} unverified evidence item(s).`;
+        actionItems = signOffReady
+          ? ['Record authorized QA approval on deliverable', 'Release verified deliverable in Client File Center']
+          : [
+              ...blockingFindings.map((f) => `Resolve blocker: ${f}`),
+              ...missingEvidence.slice(0, 3).map((m) => `Provide QA evidence: ${m}`),
+            ];
         break;
       }
       case 'A07': {
@@ -1233,17 +1469,59 @@ export class EnterpriseAiWorkforceService {
         break;
       }
       case 'A19': {
+        const recentActions = Array.isArray(audit.recentActions)
+          ? (audit.recentActions as Array<{ action: string; actor: string; createdAt: string }>)
+          : [];
+        const contextEvents = Array.isArray(context?.auditEvents)
+          ? (context.auditEvents as Array<{ action?: string; actor?: string; createdAt?: string }>)
+              .filter((e) => typeof e?.action === 'string')
+              .map((e) => ({
+                action: String(e.action),
+                actor: String(e.actor || 'unknown'),
+                createdAt: String(e.createdAt || new Date().toISOString()),
+              }))
+          : [];
+        const inspectedEvents = [...recentActions, ...contextEvents];
+        const totalReviewed = Math.max(Number(audit.eventCount ?? 0), inspectedEvents.length);
+        const anomalyPattern =
+          /tamper|reject|fail|unauth|csrf|lockout|replay|mismatch|suspend|blocked|forged|violation|denied|401|403/i;
+        const anomaliesDetected = inspectedEvents
+          .filter((ev) => anomalyPattern.test(ev.action))
+          .map((ev) => ({
+            action: ev.action,
+            actor: ev.actor,
+            createdAt: ev.createdAt,
+            severity: /tamper|forged|csrf|replay|violation/i.test(ev.action) ? 'high' : 'medium',
+          }));
+        const inspectionCoverage =
+          totalReviewed > 0 ? 'audit_trail_inspected' : 'insufficient_audit_telemetry';
+
         structuredData = {
-          auditEventsReviewed: audit.eventCount ?? 0,
-          anomaliesDetected: [],
+          auditEventsReviewed: totalReviewed,
+          inspectionCoverage,
+          anomaliesDetected,
+          inspectedAt: new Date().toISOString(),
           mitigations: [
             'Enforce mandatory admin TOTP MFA with replay prevention and lockout',
             'Verify shared PostgreSQL distributed rate limits across replicas',
             'Keep live_payments_enabled = false until live compliance sign-off',
           ],
         };
-        summary = `Security analyst reviewed ${audit.eventCount ?? 0} audit record(s) with 0 critical anomalies detected in current snapshot.`;
-        actionItems = ['Verify admin MFA enrollment across all privileged staff', 'Review webhook signature rejection counts'];
+        summary =
+          inspectionCoverage === 'insufficient_audit_telemetry'
+            ? 'Insufficient audit telemetry available (0 audit events returned); cannot certify absence of security anomalies.'
+            : anomaliesDetected.length > 0
+              ? `Security analyst reviewed ${totalReviewed} audit record(s) and flagged ${anomaliesDetected.length} security anomaly event(s) requiring investigation.`
+              : `Security analyst reviewed ${totalReviewed} audit record(s) with 0 anomaly patterns matched in the inspected window.`;
+        actionItems =
+          anomaliesDetected.length > 0
+            ? [
+                `Investigate ${anomaliesDetected.length} flagged security event(s) immediately`,
+                'Verify admin MFA enrollment and webhook signature logs',
+              ]
+            : inspectionCoverage === 'insufficient_audit_telemetry'
+              ? ['Verify append-only PostgreSQL audit logging pipeline is attached and ingesting events']
+              : ['Maintain scheduled audit log review and verify admin MFA enrollment across all privileged staff'];
         break;
       }
       case 'A20': {

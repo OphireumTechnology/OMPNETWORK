@@ -178,6 +178,7 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
       { path: '/innovation', testId: 'innovation-header' },
     ]) {
       await page.goto(route.path);
+      await expect(page.getByTestId(route.testId)).toBeVisible();
       for (const zoom of REQUIRED_ZOOM_LEVELS) {
         // NOTE (Phase 07): Playwright does not expose native OS/browser Ctrl+/- page zoom across all engines;
         // this verifies effective CSS viewport reflow of a 1440x900 desktop window at each zoom factor (e.g. 80% -> 1800px).

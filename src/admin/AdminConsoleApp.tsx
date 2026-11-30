@@ -63,9 +63,12 @@ export const AdminConsoleApp: React.FC = () => {
 
   // Data slices
   const [currencyFilter, setCurrencyFilter] = useState<'ALL' | 'USD' | 'PHP'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('');
   const [analytics, setAnalytics] = useState<any>(null);
   const [inquiries, setInquiries] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
+  const [crmLeads, setCrmLeads] = useState<any[]>([]);
+  const [crmSummary, setCrmSummary] = useState<any>(null);
   const [orders, setOrders] = useState<any[]>([]);
   const [paymentsData, setPaymentsData] = useState<{
     payments: any[];
@@ -77,12 +80,21 @@ export const AdminConsoleApp: React.FC = () => {
   const [promotions, setPromotions] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
+  const [selectedProjectDetail, setSelectedProjectDetail] = useState<any>(null);
   const [tickets, setTickets] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
   const [executions, setExecutions] = useState<any[]>([]);
   const [escalations, setEscalations] = useState<any[]>([]);
+  const [workforceJobs, setWorkforceJobs] = useState<any[]>([]);
+  const [deadLetters, setDeadLetters] = useState<any[]>([]);
+  const [modelCapabilities, setModelCapabilities] = useState<any[]>([]);
+  const [studioProjects, setStudioProjects] = useState<any[]>([]);
   const [knowledgeDocs, setKnowledgeDocs] = useState<any[]>([]);
   const [integrations, setIntegrations] = useState<any[]>([]);
+  const [outboxOverview, setOutboxOverview] = useState<{ summary: any; records: any[] }>({
+    summary: null,
+    records: [],
+  });
   const [configs, setConfigs] = useState<any[]>([]);
   const [rolesMatrix, setRolesMatrix] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -90,6 +102,7 @@ export const AdminConsoleApp: React.FC = () => {
   // Forms inside tabs
   const [selectedAgentCode, setSelectedAgentCode] = useState('A00');
   const [agentPrompt, setAgentPrompt] = useState('');
+  const [jobPriority, setJobPriority] = useState<'low' | 'normal' | 'high' | 'critical'>('normal');
   const [runningAgent, setRunningAgent] = useState(false);
   const [kbTitle, setKbTitle] = useState('');
   const [kbCategory, setKbCategory] = useState('operations');
@@ -98,6 +111,18 @@ export const AdminConsoleApp: React.FC = () => {
   const [promoCode, setPromoCode] = useState('');
   const [promoValue, setPromoValue] = useState('10');
   const [ticketReplyMap, setTicketReplyMap] = useState<Record<string, string>>({});
+  const [crmName, setCrmName] = useState('');
+  const [crmEmail, setCrmEmail] = useState('');
+  const [crmOrg, setCrmOrg] = useState('');
+  const [crmActivityMap, setCrmActivityMap] = useState<Record<string, string>>({});
+  const [assignCoordinator, setAssignCoordinator] = useState('');
+  const [assignTeam, setAssignTeam] = useState('');
+  const [deliverableTitle, setDeliverableTitle] = useState('');
+  const [deliverableDesc, setDeliverableDesc] = useState('');
+  const [revisionNoteMap, setRevisionNoteMap] = useState<Record<string, string>>({});
+  const [studioTitle, setStudioTitle] = useState('');
+  const [studioOrg, setStudioOrg] = useState('');
+  const [studioBrief, setStudioBrief] = useState('');
   const [aiDashboard, setAiDashboard] = useState<any>(null);
   const [mfaEnrollment, setMfaEnrollment] = useState<{ secret: string; otpAuthUri: string } | null>(null);
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
@@ -124,10 +149,15 @@ export const AdminConsoleApp: React.FC = () => {
   const syncAll = useCallback(async () => {
     setSyncing(true);
     try {
+      const analyticsQuery = `/api/admin/analytics/overview?currency=${currencyFilter}${
+        categoryFilter.trim() ? `&category=${encodeURIComponent(categoryFilter.trim())}` : ''
+      }`;
       const [
         analyticsRes,
         inqRes,
         aptRes,
+        crmLeadsRes,
+        crmSummaryRes,
         ordRes,
         payRes,
         promoRes,
@@ -136,16 +166,22 @@ export const AdminConsoleApp: React.FC = () => {
         tickRes,
         agentRes,
         execRes,
+        jobsRes,
+        capRes,
+        studioRes,
         aiDashRes,
         kbRes,
         healthRes,
+        outboxRes,
         cfgRes,
         rolesRes,
         auditRes,
       ] = await Promise.all([
-        adminFetch(`/api/admin/analytics/overview?currency=${currencyFilter}`),
+        adminFetch(analyticsQuery),
         adminFetch('/api/admin/solution-requests?limit=30&offset=0'),
         adminFetch('/api/admin/appointments?limit=30&offset=0'),
+        adminFetch('/api/admin/crm/leads'),
+        adminFetch('/api/admin/crm/pipeline/summary'),
         adminFetch('/api/admin/orders'),
         adminFetch('/api/admin/payments'),
         adminFetch('/api/admin/promotions'),
@@ -154,9 +190,13 @@ export const AdminConsoleApp: React.FC = () => {
         adminFetch('/api/admin/tickets'),
         adminFetch('/api/ai/agents'),
         adminFetch('/api/ai/executions?limit=40'),
+        adminFetch('/api/ai/jobs'),
+        adminFetch('/api/ai/models/capabilities'),
+        adminFetch('/api/ai/studio/projects'),
         adminFetch('/api/ai/dashboard'),
         adminFetch('/api/ai/knowledge/documents'),
         adminFetch('/api/admin/integrations/health'),
+        adminFetch('/api/admin/outbox?limit=40'),
         adminFetch('/api/admin/config'),
         adminFetch('/api/admin/rbac/roles'),
         adminFetch('/api/admin/audit-logs?limit=40&offset=0'),
@@ -165,6 +205,8 @@ export const AdminConsoleApp: React.FC = () => {
       if (analyticsRes.ok) setAnalytics(analyticsRes.data.analytics);
       if (inqRes.ok) setInquiries(inqRes.data.records || []);
       if (aptRes.ok) setAppointments(aptRes.data.records || []);
+      if (crmLeadsRes.ok) setCrmLeads(crmLeadsRes.data.records || []);
+      if (crmSummaryRes.ok) setCrmSummary(crmSummaryRes.data.summary || null);
       if (ordRes.ok) setOrders(ordRes.data.records || []);
       if (payRes.ok) {
         setPaymentsData({
@@ -184,16 +226,28 @@ export const AdminConsoleApp: React.FC = () => {
         setExecutions(execRes.data.executions || []);
         setEscalations(execRes.data.escalations || []);
       }
+      if (jobsRes.ok) {
+        setWorkforceJobs(jobsRes.data.jobs || []);
+        setDeadLetters(jobsRes.data.deadLetters || []);
+      }
+      if (capRes.ok) setModelCapabilities(capRes.data.capabilities || []);
+      if (studioRes.ok) setStudioProjects(studioRes.data.projects || []);
       if (aiDashRes.ok) setAiDashboard(aiDashRes.data.dashboard || null);
       if (kbRes.ok) setKnowledgeDocs(kbRes.data.documents || []);
       if (healthRes.ok) setIntegrations(healthRes.data.integrations || []);
+      if (outboxRes.ok) {
+        setOutboxOverview({
+          summary: outboxRes.data.summary || null,
+          records: outboxRes.data.records || [],
+        });
+      }
       if (cfgRes.ok) setConfigs(cfgRes.data.configs || []);
       if (rolesRes.ok) setRolesMatrix(rolesRes.data.roles || []);
       if (auditRes.ok) setAuditLogs(auditRes.data.records || []);
     } finally {
       setSyncing(false);
     }
-  }, [adminFetch, currencyFilter]);
+  }, [adminFetch, currencyFilter, categoryFilter]);
 
   useEffect(() => {
     adminFetch('/api/admin/auth/session')
@@ -285,7 +339,223 @@ export const AdminConsoleApp: React.FC = () => {
       body: JSON.stringify({ stage }),
     });
     setStatusBanner(res.ok ? `Project ${projectId} moved to ${stage}.` : res.data.error || 'Stage update failed.');
+    if (res.ok) {
+      void syncAll();
+      if (selectedProjectDetail?.project?.id === projectId) {
+        void handleOpenProjectDetail(projectId);
+      }
+    }
+  };
+
+  const handleOpenProjectDetail = async (projectId: string) => {
+    const res = await adminFetch(`/api/admin/projects/${encodeURIComponent(projectId)}`);
+    if (res.ok) {
+      setSelectedProjectDetail(res.data);
+      setAssignCoordinator(res.data.project?.assignedCoordinator || '');
+      setAssignTeam(res.data.project?.assignedTeam || '');
+    } else {
+      setStatusBanner(res.data.error || 'Failed to load project details.');
+    }
+  };
+
+  const handleAssignProjectTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const projectId = selectedProjectDetail?.project?.id;
+    if (!projectId || !assignCoordinator.trim() || !assignTeam.trim()) return;
+    const res = await adminFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/assignment`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        assignedCoordinator: assignCoordinator.trim(),
+        assignedTeam: assignTeam.trim(),
+      }),
+    });
+    setStatusBanner(res.ok ? 'Production team assignment saved.' : res.data.error || 'Assignment failed.');
+    if (res.ok) {
+      void syncAll();
+      void handleOpenProjectDetail(projectId);
+    }
+  };
+
+  const handleUploadDeliverable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const projectId = selectedProjectDetail?.project?.id;
+    if (!projectId || !deliverableTitle.trim()) return;
+    const res = await adminFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/deliverables`, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: deliverableTitle.trim(),
+        description: deliverableDesc.trim(),
+      }),
+    });
+    setStatusBanner(res.ok ? `Deliverable "${deliverableTitle}" uploaded and client notified.` : res.data.error || 'Upload failed.');
+    if (res.ok) {
+      setDeliverableTitle('');
+      setDeliverableDesc('');
+      void handleOpenProjectDetail(projectId);
+    }
+  };
+
+  const handleUpdateRevisionStatus = async (projectId: string, revisionId: string, status: string) => {
+    const res = await adminFetch(
+      `/api/admin/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status,
+          teamResponse: (revisionNoteMap[revisionId] || '').trim() || `Status updated to ${status}`,
+        }),
+      }
+    );
+    setStatusBanner(res.ok ? `Revision ${revisionId} moved to ${status}.` : res.data.error || 'Revision update failed.');
+    if (res.ok) void handleOpenProjectDetail(projectId);
+  };
+
+  const handleCreateCrmLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!crmName.trim() || !crmEmail.trim()) return;
+    const res = await adminFetch('/api/admin/crm/leads', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: crmName.trim(),
+        email: crmEmail.trim(),
+        organizationName: crmOrg.trim(),
+        source: 'admin_console',
+      }),
+    });
+    setStatusBanner(res.ok ? `CRM lead ${res.data.lead?.leadReference} created.` : res.data.error || 'Lead creation failed.');
+    if (res.ok) {
+      setCrmName('');
+      setCrmEmail('');
+      setCrmOrg('');
+      void syncAll();
+    }
+  };
+
+  const handleCrmStageChange = async (leadId: string, stage: string) => {
+    const res = await adminFetch(`/api/admin/crm/leads/${encodeURIComponent(leadId)}/stage`, {
+      method: 'PATCH',
+      body: JSON.stringify({ stage }),
+    });
+    setStatusBanner(res.ok ? `CRM lead updated to ${stage}.` : res.data.error || 'Stage transition failed.');
     if (res.ok) void syncAll();
+  };
+
+  const handleLogCrmActivity = async (leadId: string) => {
+    const summary = (crmActivityMap[leadId] || '').trim();
+    if (!summary) return;
+    const res = await adminFetch(`/api/admin/crm/leads/${encodeURIComponent(leadId)}/activities`, {
+      method: 'POST',
+      body: JSON.stringify({ activityType: 'note', summary }),
+    });
+    if (res.ok) {
+      setCrmActivityMap((prev) => ({ ...prev, [leadId]: '' }));
+      setStatusBanner('CRM activity logged to immutable ledger.');
+      void syncAll();
+    } else {
+      setStatusBanner(res.data.error || 'Activity log failed.');
+    }
+  };
+
+  const handleEnqueueWorkforceJob = async () => {
+    if (!agentPrompt.trim()) return;
+    const res = await adminFetch('/api/ai/jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        agentCode: selectedAgentCode,
+        prompt: agentPrompt.trim(),
+        priority: jobPriority,
+        idempotencyKey: `${selectedAgentCode}-${Date.now()}`,
+      }),
+    });
+    setStatusBanner(res.ok ? `Enqueued ${selectedAgentCode} job (${jobPriority}).` : res.data.error || 'Job enqueue failed.');
+    if (res.ok) {
+      setAgentPrompt('');
+      void syncAll();
+    }
+  };
+
+  const handleClaimAndProcessJob = async () => {
+    const claimRes = await adminFetch('/api/ai/jobs/claim', {
+      method: 'POST',
+      body: JSON.stringify({ workerId: 'admin-console-worker', leaseSeconds: 60 }),
+    });
+    if (!claimRes.ok || !claimRes.data.job) {
+      setStatusBanner(claimRes.data.error || 'No eligible queued AI jobs ready to claim.');
+      return;
+    }
+    const jobId = claimRes.data.job.id;
+    const procRes = await adminFetch(`/api/ai/jobs/${encodeURIComponent(jobId)}/process`, {
+      method: 'POST',
+      body: JSON.stringify({ workerId: 'admin-console-worker' }),
+    });
+    setStatusBanner(
+      procRes.ok
+        ? `Processed job ${jobId} (${procRes.data.job?.executionState || 'completed'}).`
+        : procRes.data.error || 'Job processing failed.'
+    );
+    void syncAll();
+  };
+
+  const handleCancelWorkforceJob = async (jobId: string) => {
+    const res = await adminFetch(`/api/ai/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Cancelled from Admin Command Center' }),
+    });
+    setStatusBanner(res.ok ? `Job ${jobId} cancelled.` : res.data.error || 'Cancel failed.');
+    if (res.ok) void syncAll();
+  };
+
+  const handleReplayDeadLetter = async (dlqId: string) => {
+    const res = await adminFetch(`/api/ai/jobs/dead-letters/${encodeURIComponent(dlqId)}/replay`, {
+      method: 'POST',
+    });
+    setStatusBanner(res.ok ? `Dead-letter job ${dlqId} replayed.` : res.data.error || 'Replay failed.');
+    if (res.ok) void syncAll();
+  };
+
+  const handleCreateStudioProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!studioTitle.trim() || !studioOrg.trim() || !studioBrief.trim()) return;
+    const res = await adminFetch('/api/ai/studio/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: studioTitle.trim(),
+        clientOrganization: studioOrg.trim(),
+        creativeBrief: studioBrief.trim(),
+      }),
+    });
+    setStatusBanner(res.ok ? `Studio project ${res.data.project?.referenceCode} created.` : res.data.error || 'Studio creation failed.');
+    if (res.ok) {
+      setStudioTitle('');
+      setStudioOrg('');
+      setStudioBrief('');
+      void syncAll();
+    }
+  };
+
+  const handleGenerateStudioSubtitles = async (projectId: string) => {
+    const res = await adminFetch(`/api/ai/studio/projects/${encodeURIComponent(projectId)}/subtitles`, {
+      method: 'POST',
+    });
+    setStatusBanner(res.ok ? 'SRT subtitle track generated & versioned.' : res.data.error || 'Subtitle generation failed.');
+    if (res.ok) void syncAll();
+  };
+
+  const handleApproveStudioProject = async (projectId: string) => {
+    const res = await adminFetch(`/api/ai/studio/projects/${encodeURIComponent(projectId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved', note: 'Approved in Admin Command Center' }),
+    });
+    setStatusBanner(res.ok ? 'Studio production approved for secure delivery.' : res.data.error || 'Approval failed.');
+    if (res.ok) void syncAll();
+  };
+
+  const handleRetrySingleOutbox = async (recordId: string) => {
+    const res = await adminFetch(`/api/admin/outbox/${encodeURIComponent(recordId)}/retry`, {
+      method: 'POST',
+    });
+    setStatusBanner(res.ok ? `Outbox email ${recordId} re-dispatched (${res.data.status}).` : res.data.error || 'Retry failed.');
+    void syncAll();
   };
 
   const handleTicketReply = async (ticketId: string) => {
@@ -642,7 +912,14 @@ export const AdminConsoleApp: React.FC = () => {
                   {analytics?.dataSourceNote || 'Computed strictly from real persisted platform records.'}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  placeholder="Filter category..."
+                  className="px-3 py-1.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white"
+                />
                 <select
                   value={currencyFilter}
                   onChange={(e) => setCurrencyFilter(e.target.value as any)}
@@ -668,7 +945,7 @@ export const AdminConsoleApp: React.FC = () => {
                 { label: 'Verified Revenue (PHP)', value: `₱${((kpis?.revenuePhpMinor || 0) / 100).toLocaleString('en-US')}` },
                 { label: 'Orders (Paid / Total)', value: `${kpis?.paidOrders ?? 0} / ${kpis?.totalOrders ?? 0}` },
                 { label: 'Registered Clients', value: String(kpis?.registeredCustomers ?? 0) },
-                { label: 'Inquiries Logged', value: String(kpis?.totalInquiries ?? 0) },
+                { label: 'CRM Leads (Conv. %)', value: `${kpis?.crmTotalLeads ?? 0} (${kpis?.crmLeadConversionRatePct ?? 0}%)` },
                 { label: 'Consultations (Conf. %)', value: `${kpis?.totalAppointments ?? 0} (${kpis?.appointmentConfirmationRatePct ?? 0}%)` },
                 { label: 'Projects (Completed %)', value: `${kpis?.totalProjects ?? 0} (${kpis?.projectCompletionRatePct ?? 0}%)` },
                 { label: 'AI Runs / Pending Approvals', value: `${kpis?.aiExecutionsTotal ?? 0} / ${kpis?.aiPendingApprovals ?? 0}` },
@@ -745,6 +1022,112 @@ export const AdminConsoleApp: React.FC = () => {
                       </div>
                       <p className="font-semibold text-white">{apt.fullName} · {apt.scheduledDate} {apt.scheduledTimeSlot}</p>
                       <p className="text-slate-400">Calendar Sync: {apt.calendarSyncStatus}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-2 p-5 rounded-xl bg-[#111827] border border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-white">
+                    10-Stage Enterprise CRM Sales Pipeline ({crmLeads.length} Leads)
+                  </h2>
+                  {crmSummary && (
+                    <p className="text-[11px] font-mono text-slate-400">
+                      Won: {crmSummary.wonLeads ?? 0} · Lost: {crmSummary.lostLeads ?? 0} · Conversion: {crmSummary.conversionRatePct ?? 0}%
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateCrmLead} className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={crmName}
+                  onChange={(e) => setCrmName(e.target.value)}
+                  placeholder="Lead Full Name"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                />
+                <input
+                  type="email"
+                  required
+                  value={crmEmail}
+                  onChange={(e) => setCrmEmail(e.target.value)}
+                  placeholder="lead@company.com"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  value={crmOrg}
+                  onChange={(e) => setCrmOrg(e.target.value)}
+                  placeholder="Organization"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg bg-[#00C2C7] text-[#0B1220] text-xs font-bold cursor-pointer"
+                >
+                  Create CRM Lead
+                </button>
+              </form>
+
+              {crmLeads.length === 0 ? (
+                <p className="text-xs text-slate-500">No CRM leads recorded yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {crmLeads.map((lead) => (
+                    <div key={lead.id} className="p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono text-[#00C2C7]">{lead.leadReference}</span>{' '}
+                          <span className="font-semibold text-white">{lead.fullName}</span>
+                          {lead.organizationName && <span className="text-slate-400"> · {lead.organizationName}</span>}
+                          <span className="ml-2 font-mono text-[10px] text-amber-300">
+                            Score {lead.qualificationScore ?? 0}/100
+                          </span>
+                        </div>
+                        <select
+                          value={lead.stage}
+                          onChange={(e) => handleCrmStageChange(lead.id, e.target.value)}
+                          className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                        >
+                          {[
+                            'new_lead',
+                            'qualified',
+                            'consultation_scheduled',
+                            'discovery_completed',
+                            'proposal_prepared',
+                            'proposal_submitted',
+                            'negotiation',
+                            'won',
+                            'lost',
+                            'customer_onboarding',
+                          ].map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={crmActivityMap[lead.id] || ''}
+                          onChange={(e) => setCrmActivityMap((prev) => ({ ...prev, [lead.id]: e.target.value }))}
+                          placeholder="Log immutable CRM activity note..."
+                          className="flex-1 px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleLogCrmActivity(lead.id)}
+                          className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[#00C2C7] font-semibold cursor-pointer"
+                        >
+                          Log Activity
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -954,33 +1337,157 @@ export const AdminConsoleApp: React.FC = () => {
                   <p className="text-xs text-slate-500">No active projects yet.</p>
                 ) : (
                   projects.map((proj) => (
-                    <div key={proj.id} className="p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-white">{proj.title}</p>
-                        <p className="font-mono text-slate-400">{proj.referenceNumber || proj.projectCode}</p>
+                    <div key={proj.id} className="p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-white">{proj.title}</p>
+                          <p className="font-mono text-slate-400">
+                            {proj.referenceNumber || proj.projectCode}
+                            {proj.assignedCoordinator ? ` · ${proj.assignedCoordinator}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenProjectDetail(proj.id)}
+                            className="px-2.5 py-1 rounded bg-[#00C2C7]/15 hover:bg-[#00C2C7]/30 text-[#00C2C7] font-semibold cursor-pointer"
+                          >
+                            Manage
+                          </button>
+                          <select
+                            value={proj.currentStage}
+                            onChange={(e) => handleProjectStageChange(proj.id, e.target.value)}
+                            className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                          >
+                            {[
+                              'order_confirmed',
+                              'requirements_submitted',
+                              'production_planning',
+                              'in_production',
+                              'internal_qa',
+                              'client_review',
+                              'revision_in_progress',
+                              'final_delivery',
+                              'project_completed',
+                            ].map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                      <select
-                        value={proj.currentStage}
-                        onChange={(e) => handleProjectStageChange(proj.id, e.target.value)}
-                        className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white"
-                      >
-                        {[
-                          'order_confirmed',
-                          'requirements_submitted',
-                          'in_planning',
-                          'in_production',
-                          'review_feedback',
-                          'revision_stage',
-                          'final_delivery',
-                          'completed',
-                        ].map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   ))
+                )}
+
+                {selectedProjectDetail?.project && (
+                  <div className="mt-4 p-4 rounded-lg bg-slate-950 border border-[#00C2C7]/40 space-y-4 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-white">
+                          Production Workspace: {selectedProjectDetail.project.title}
+                        </p>
+                        <p className="font-mono text-[11px] text-[#00C2C7]">
+                          {selectedProjectDetail.project.referenceNumber} · Stage: {selectedProjectDetail.project.currentStage}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProjectDetail(null)}
+                        className="text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleAssignProjectTeam} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={assignCoordinator}
+                        onChange={(e) => setAssignCoordinator(e.target.value)}
+                        placeholder="Assigned Coordinator"
+                        className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={assignTeam}
+                        onChange={(e) => setAssignTeam(e.target.value)}
+                        placeholder="Production Team"
+                        className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded bg-[#00C2C7] text-[#0B1220] font-bold cursor-pointer"
+                      >
+                        Save Assignment
+                      </button>
+                    </form>
+
+                    <form onSubmit={handleUploadDeliverable} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={deliverableTitle}
+                        onChange={(e) => setDeliverableTitle(e.target.value)}
+                        placeholder="Deliverable Title"
+                        className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                      />
+                      <input
+                        type="text"
+                        value={deliverableDesc}
+                        onChange={(e) => setDeliverableDesc(e.target.value)}
+                        placeholder="Version notes / description"
+                        className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                      >
+                        Upload Deliverable
+                      </button>
+                    </form>
+
+                    {Array.isArray(selectedProjectDetail.revisions) && selectedProjectDetail.revisions.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="font-mono text-[11px] uppercase text-amber-300">
+                          Revision Requests ({selectedProjectDetail.revisions.length})
+                        </p>
+                        {selectedProjectDetail.revisions.map((rev: any) => (
+                          <div key={rev.id} className="p-2.5 rounded bg-slate-900 border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-white">#{rev.revisionNumber}: {rev.summary}</span>
+                              <span className="font-mono uppercase text-[#00C2C7]">{rev.status}</span>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <input
+                                type="text"
+                                value={revisionNoteMap[rev.id] || ''}
+                                onChange={(e) => setRevisionNoteMap((prev) => ({ ...prev, [rev.id]: e.target.value }))}
+                                placeholder="Team resolution response..."
+                                className="flex-1 min-w-[160px] px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white"
+                              />
+                              <select
+                                value={rev.status}
+                                onChange={(e) =>
+                                  void handleUpdateRevisionStatus(selectedProjectDetail.project.id, rev.id, e.target.value)
+                                }
+                                className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white"
+                              >
+                                {['submitted', 'in_review', 'in_progress', 'completed', 'declined'].map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1198,6 +1705,170 @@ export const AdminConsoleApp: React.FC = () => {
                 )}
               </div>
             </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="p-5 rounded-xl bg-[#111827] border border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-white">
+                    Durable AI Job Queue ({workforceJobs.length}) &amp; DLQ ({deadLetters.length})
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={jobPriority}
+                      onChange={(e) => setJobPriority(e.target.value as any)}
+                      className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-white"
+                    >
+                      <option value="low">low</option>
+                      <option value="normal">normal</option>
+                      <option value="high">high</option>
+                      <option value="critical">critical</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleEnqueueWorkforceJob()}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-[#00C2C7] font-semibold cursor-pointer"
+                    >
+                      Enqueue Prompt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClaimAndProcessJob()}
+                      className="px-2.5 py-1 rounded bg-[#00C2C7] text-[#0B1220] text-xs font-bold cursor-pointer"
+                    >
+                      Claim &amp; Process
+                    </button>
+                  </div>
+                </div>
+
+                {workforceJobs.length === 0 ? (
+                  <p className="text-xs text-slate-500">No orchestrated workforce jobs queued yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-[220px] overflow-y-auto text-xs">
+                    {workforceJobs.map((job) => (
+                      <div key={job.id} className="p-2.5 rounded bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-mono text-[#00C2C7]">
+                            {job.agentCode} · {job.priority} · {job.executionState}
+                          </p>
+                          <p className="text-slate-300 truncate">{job.prompt}</p>
+                        </div>
+                        {(job.executionState === 'queued' || job.executionState === 'claimed') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelWorkforceJob(job.id)}
+                            className="px-2 py-1 rounded bg-rose-900/70 text-rose-200 font-semibold shrink-0 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {deadLetters.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1.5 text-xs">
+                    <p className="font-mono text-[11px] text-rose-300 uppercase">Dead-Letter Queue ({deadLetters.length})</p>
+                    {deadLetters.map((dlq) => (
+                      <div key={dlq.id} className="p-2 rounded bg-rose-950/30 border border-rose-500/30 flex items-center justify-between gap-2">
+                        <span className="truncate text-slate-200">{dlq.agentCode}: {dlq.failureReason}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleReplayDeadLetter(dlq.id)}
+                          className="px-2 py-1 rounded bg-amber-600 text-white font-semibold shrink-0 cursor-pointer"
+                        >
+                          Replay
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {modelCapabilities.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1 text-[11px]">
+                    <p className="font-mono text-slate-400 uppercase">Validated Gemini Model Capabilities ({modelCapabilities.length})</p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {modelCapabilities.slice(0, 6).map((cap) => (
+                        <div key={cap.capability} className="p-1.5 rounded bg-slate-900 border border-slate-800 font-mono truncate">
+                          <span className="text-slate-400">{cap.capability}:</span>{' '}
+                          <span className="text-[#00C2C7]">{cap.primaryModel}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-5 rounded-xl bg-[#111827] border border-slate-800 space-y-3">
+                <h2 className="text-sm font-bold text-white">
+                  Multimedia Production Studio ({studioProjects.length})
+                </h2>
+                <form onSubmit={handleCreateStudioProject} className="space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={studioTitle}
+                      onChange={(e) => setStudioTitle(e.target.value)}
+                      placeholder="Production Title"
+                      className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={studioOrg}
+                      onChange={(e) => setStudioOrg(e.target.value)}
+                      placeholder="Client Organization"
+                      className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                    />
+                  </div>
+                  <textarea
+                    rows={2}
+                    required
+                    value={studioBrief}
+                    onChange={(e) => setStudioBrief(e.target.value)}
+                    placeholder="Creative brief (generates script, 4-scene storyboard & versioned assets)..."
+                    className="w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-white"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-1.5 rounded bg-[#00C2C7] text-[#0B1220] font-bold cursor-pointer"
+                  >
+                    Create Studio Production Brief
+                  </button>
+                </form>
+
+                <div className="space-y-2 max-h-[220px] overflow-y-auto text-xs">
+                  {studioProjects.map((sp) => (
+                    <div key={sp.id} className="p-2.5 rounded bg-slate-900 border border-slate-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[#00C2C7]">{sp.referenceCode}</span>
+                        <span className="font-mono uppercase text-amber-300">{sp.approvalStatus}</span>
+                      </div>
+                      <p className="font-semibold text-white">{sp.title} · {sp.clientOrganization}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleGenerateStudioSubtitles(sp.id)}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[#00C2C7] font-semibold cursor-pointer"
+                        >
+                          Generate SRT
+                        </button>
+                        {sp.approvalStatus !== 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleApproveStudioProject(sp.id)}
+                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                          >
+                            Approve Delivery
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1236,6 +1907,39 @@ export const AdminConsoleApp: React.FC = () => {
                     </div>
                   ))}
                 </div>
+
+                {outboxOverview.summary && (
+                  <div className="pt-3 border-t border-slate-800 space-y-2 text-xs">
+                    <p className="font-mono text-[11px] uppercase text-[#00C2C7]">
+                      Transactional Email Outbox ({outboxOverview.summary.total})
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
+                      <div className="p-1.5 rounded bg-slate-900 border border-slate-800">Queued: {outboxOverview.summary.queued}</div>
+                      <div className="p-1.5 rounded bg-slate-900 border border-slate-800">Dispatched: {outboxOverview.summary.dispatched}</div>
+                      <div className="p-1.5 rounded bg-slate-900 border border-slate-800 text-emerald-400">Delivered: {outboxOverview.summary.delivered}</div>
+                      <div className="p-1.5 rounded bg-slate-900 border border-slate-800 text-rose-400">Failed/DLQ: {outboxOverview.summary.failed}/{outboxOverview.summary.deadLettered}</div>
+                    </div>
+                    {outboxOverview.records.slice(0, 6).map((rec) => (
+                      <div key={rec.id} className="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-white truncate">{rec.subject}</p>
+                          <p className="font-mono text-[10px] text-slate-400">
+                            {rec.recipientEmail} · {rec.deliveryPhase} (attempts: {rec.deliveryAttempts})
+                          </p>
+                        </div>
+                        {!['sent', 'provider_accepted', 'delivered'].includes(rec.status) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetrySingleOutbox(rec.id)}
+                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[#00C2C7] font-semibold shrink-0 cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="p-5 rounded-xl bg-[#111827] border border-slate-800 space-y-4">

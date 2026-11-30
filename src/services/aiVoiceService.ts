@@ -509,12 +509,12 @@ export class AIVoiceService {
       }
 
       let sessionTimer: ReturnType<typeof setTimeout> | null = null;
+      const sessionController = new AbortController();
+      this.sessionAbortController = sessionController;
       try {
-        const controller = new AbortController();
-        this.sessionAbortController = controller;
         sessionTimer = setTimeout(() => {
           try {
-            controller.abort();
+            sessionController.abort();
           } catch {
             // ignore
           }
@@ -524,7 +524,7 @@ export class AIVoiceService {
           method: 'POST',
           headers,
           body: JSON.stringify({ language: this.language, sessionId: this.sessionId }),
-          signal: controller.signal,
+          signal: sessionController.signal,
         });
         if (this.isStaleSession(gen)) {
           return false;
@@ -561,7 +561,9 @@ export class AIVoiceService {
         );
       } finally {
         if (sessionTimer) clearTimeout(sessionTimer);
-        this.sessionAbortController = null;
+        if (this.sessionAbortController === sessionController) {
+          this.sessionAbortController = null;
+        }
       }
 
       // Only allocate 16kHz PCM capture worklet & 24kHz playback AudioContext when live Gemini WebSocket is enabled.
@@ -824,6 +826,11 @@ export class AIVoiceService {
       } finally {
         if (workletTimer) clearTimeout(workletTimer);
       }
+    }
+
+    // Guard ScriptProcessorNode fallback against stale sessions or replaced AudioContext after AudioWorklet addModule timeout/error
+    if (this.isStaleSession(gen) || this.captureAudioContext !== ctx || (ctx.state as string) === 'closed') {
+      return;
     }
 
     // Legacy ScriptProcessorNode fallback for older browsers or stalled AudioWorklet threads
@@ -1464,12 +1471,12 @@ export class AIVoiceService {
 
     if (this.serverGeminiAvailable && typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       let speakFetchTimer: ReturnType<typeof setTimeout> | null = null;
+      const speakController = new AbortController();
+      this.speakAbortController = speakController;
       try {
-        const controller = new AbortController();
-        this.speakAbortController = controller;
         speakFetchTimer = setTimeout(() => {
           try {
-            controller.abort();
+            speakController.abort();
           } catch {
             // ignore
           }
@@ -1478,7 +1485,7 @@ export class AIVoiceService {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText.slice(0, 600), language: this.language }),
-          signal: controller.signal,
+          signal: speakController.signal,
         });
         if (this.isStaleSession(gen)) return;
         if (res.ok) {
@@ -1531,6 +1538,9 @@ export class AIVoiceService {
         if (err?.name === 'AbortError' || this.isStaleSession(gen)) return;
       } finally {
         if (speakFetchTimer) clearTimeout(speakFetchTimer);
+        if (this.speakAbortController === speakController) {
+          this.speakAbortController = null;
+        }
       }
     }
 

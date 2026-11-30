@@ -85,6 +85,10 @@ jobs:
             echo "Forbidden JSON.stringify(req.body) webhook signature fallback detected!"
             exit 1
           fi
+          if ! grep -q "if: github.ref == 'refs/heads/main'" .github/workflows/deploy-pages.yml; then
+            echo "Production GitHub Pages deploy job must enforce if: github.ref == 'refs/heads/main'!"
+            exit 1
+          fi
 
       - name: Upload release SBOM integrity manifest
         uses: actions/upload-artifact@v6

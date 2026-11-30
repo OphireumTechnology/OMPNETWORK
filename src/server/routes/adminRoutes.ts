@@ -28,6 +28,12 @@ import { TransactionalEmailService } from '../services/emailService';
 import { GoogleCalendarService } from '../services/calendarService';
 import { EnterpriseAiWorkforceService } from '../ai/workforceService';
 import { CentralKnowledgeService } from '../ai/knowledgeService';
+import {
+  CRM_PIPELINE_STAGES,
+  CrmActivityType,
+  CrmPipelineStage,
+  EnterpriseCrmService,
+} from '../services/crmService';
 import { sanitizePlainText } from '../validation';
 import { evaluateSystemReadiness } from '../configValidator';
 
@@ -57,10 +63,12 @@ export function createAdminCommandRouter(deps: {
   calendarService: GoogleCalendarService;
   workforceService: EnterpriseAiWorkforceService;
   knowledgeService: CentralKnowledgeService;
+  crmService?: EnterpriseCrmService;
   geminiConfigured: boolean;
 }): Router {
   const router = Router();
   const paymentRegistry = new PaymentGatewayRegistry();
+  const crmService = deps.crmService || new EnterpriseCrmService();
 
   const systemConfigs = new Map<string, SystemConfigEntry>([
     [
@@ -990,6 +998,34 @@ export function createAdminCommandRouter(deps: {
     }
   );
 
+  router.get(
+    '/outbox',
+    deps.authService.requirePermission('dashboard.read'),
+    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+      try {
+        const rawStatus = typeof req.query.status === 'string' ? sanitizePlainText(req.query.status, 30) : '';
+        const allowedStatuses = [
+          'queued',
+          'provider_accepted',
+          'sent',
+          'delivered',
+          'bounced',
+          'failed',
+          'retrying',
+          'unconfigured',
+        ];
+        const status = allowedStatuses.includes(rawStatus)
+          ? (rawStatus as 'queued' | 'provider_accepted' | 'sent' | 'delivered' | 'bounced' | 'failed' | 'retrying' | 'unconfigured')
+          : undefined;
+        const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+        const overview = await deps.emailService.getOutboxOverview({ status, limit });
+        res.json({ success: true, ...overview });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.post(
     '/outbox/retry',
     deps.authService.requirePermission('communications.write'),
@@ -998,6 +1034,32 @@ export function createAdminCommandRouter(deps: {
         const processed = await deps.emailService.processRetryQueue(25);
         await audit(req, 'admin_outbox_retry_triggered', 'notification_records', undefined, { processed });
         res.json({ success: true, processed });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/outbox/:id/retry',
+    deps.authService.requirePermission('communications.write'),
+    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = sanitizePlainText(req.params.id, 80);
+        const result = await deps.emailService.requeueAndDispatchOutboxRecord(id, req.correlationId);
+        if (!result.ok) {
+          res.status(result.statusCode).json({ success: false, error: result.error });
+          return;
+        }
+        await audit(req, 'admin_outbox_record_retried', 'notification_records', id, {
+          status: result.status,
+          deliveryAttempts: result.record?.deliveryAttempts,
+        });
+        res.status(200).json({
+          success: true,
+          status: result.status,
+          record: result.record,
+        });
       } catch (err) {
         next(err);
       }
@@ -1044,13 +1106,190 @@ export function createAdminCommandRouter(deps: {
   );
 
   // ---- Real Business Intelligence & Executive Analytics (Zero Fabricated Numbers) ----
-  const buildAnalyticsPayload = async (filters: { from?: string; to?: string; currency?: string }) => {
+  // -------------------------------------------------------------------------
+  // ENTERPRISE CRM & 10-STAGE SALES PIPELINE (Phase 12 & 13)
+  // -------------------------------------------------------------------------
+  router.get(
+    '/crm/pipeline/summary',
+    deps.authService.requirePermission('inquiries.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const summary = await crmService.getPipelineSummary();
+      res.json({
+        success: true,
+        stages: CRM_PIPELINE_STAGES,
+        summary,
+      });
+    }
+  );
+
+  router.get(
+    '/crm/leads',
+    deps.authService.requirePermission('inquiries.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const leads = await crmService.listLeads({
+        stage: typeof req.query.stage === 'string' ? sanitizePlainText(req.query.stage, 40) : undefined,
+        owner: typeof req.query.owner === 'string' ? sanitizePlainText(req.query.owner, 120) : undefined,
+        source: typeof req.query.source === 'string' ? sanitizePlainText(req.query.source, 60) : undefined,
+        q: typeof req.query.q === 'string' ? sanitizePlainText(req.query.q, 120) : undefined,
+      });
+      res.json({ success: true, total: leads.length, records: leads });
+    }
+  );
+
+  router.post(
+    '/crm/leads',
+    deps.authService.requirePermission('inquiries.write'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const fullName = sanitizePlainText(req.body?.fullName, 140);
+      const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
+      if (!fullName || !email || !email.includes('@')) {
+        res.status(400).json({ success: false, error: 'Valid fullName and email are required to create a CRM lead.' });
+        return;
+      }
+      const result = await crmService.createLead({
+        fullName,
+        email,
+        phone: sanitizePlainText(req.body?.phone, 40),
+        organizationName: sanitizePlainText(req.body?.organizationName, 160),
+        source: sanitizePlainText(req.body?.source, 60) || 'website',
+        serviceDivision: sanitizePlainText(req.body?.serviceDivision, 120),
+        estimatedValueUsdMinor:
+          typeof req.body?.estimatedValueUsdMinor === 'number' ? req.body.estimatedValueUsdMinor : 0,
+        assignedOwner: sanitizePlainText(req.body?.assignedOwner, 120),
+        nextFollowUpAt:
+          typeof req.body?.nextFollowUpAt === 'string' && !Number.isNaN(Date.parse(req.body.nextFollowUpAt))
+            ? new Date(req.body.nextFollowUpAt).toISOString()
+            : null,
+        linkedInquiryId: sanitizePlainText(req.body?.linkedInquiryId, 80) || null,
+        notes: sanitizePlainText(req.body?.notes, 2000),
+        tags: Array.isArray(req.body?.tags) ? req.body.tags : [],
+        createdBy: req.adminUser!.email,
+      });
+      await audit(req, 'admin_crm_lead_created', 'crm_leads', result.lead.id, {
+        leadReference: result.lead.leadReference,
+        source: result.lead.source,
+        qualificationScore: result.lead.qualificationScore,
+      });
+      res.status(201).json({ success: true, lead: result.lead, activity: result.initialActivity });
+    }
+  );
+
+  router.get(
+    '/crm/leads/:leadId',
+    deps.authService.requirePermission('inquiries.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const leadId = sanitizePlainText(req.params.leadId, 80);
+      const detail = await crmService.getLeadDetail(leadId);
+      if (!detail) {
+        res.status(404).json({ success: false, error: 'CRM lead not found.' });
+        return;
+      }
+      res.json({ success: true, ...detail });
+    }
+  );
+
+  router.patch(
+    '/crm/leads/:leadId/stage',
+    deps.authService.requirePermission('inquiries.write'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const leadId = sanitizePlainText(req.params.leadId, 80);
+      const nextStage = sanitizePlainText(req.body?.stage, 40) as CrmPipelineStage;
+      if (!CRM_PIPELINE_STAGES.includes(nextStage)) {
+        res.status(400).json({
+          success: false,
+          error: `Invalid CRM stage "${nextStage}". Allowed stages: ${CRM_PIPELINE_STAGES.join(', ')}.`,
+        });
+        return;
+      }
+      const outcome = await crmService.transitionLeadStage({
+        leadId,
+        nextStage,
+        actor: req.adminUser!.email,
+        note: sanitizePlainText(req.body?.note, 1000) || undefined,
+        assignedOwner:
+          typeof req.body?.assignedOwner === 'string' ? sanitizePlainText(req.body.assignedOwner, 120) : undefined,
+        nextFollowUpAt:
+          req.body?.nextFollowUpAt === null
+            ? null
+            : typeof req.body?.nextFollowUpAt === 'string' && !Number.isNaN(Date.parse(req.body.nextFollowUpAt))
+              ? new Date(req.body.nextFollowUpAt).toISOString()
+              : undefined,
+        linkedCustomerId:
+          typeof req.body?.linkedCustomerId === 'string' ? sanitizePlainText(req.body.linkedCustomerId, 80) : undefined,
+        linkedOrderId:
+          typeof req.body?.linkedOrderId === 'string' ? sanitizePlainText(req.body.linkedOrderId, 80) : undefined,
+        estimatedValueUsdMinor:
+          typeof req.body?.estimatedValueUsdMinor === 'number' ? req.body.estimatedValueUsdMinor : undefined,
+      });
+      if (outcome.error || !outcome.lead) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'admin_crm_lead_stage_updated', 'crm_leads', leadId, {
+        stage: outcome.lead.stage,
+        assignedOwner: outcome.lead.assignedOwner,
+      });
+      res.json({ success: true, lead: outcome.lead, activity: outcome.activity });
+    }
+  );
+
+  router.post(
+    '/crm/leads/:leadId/activities',
+    deps.authService.requirePermission('inquiries.write'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const leadId = sanitizePlainText(req.params.leadId, 80);
+      const validTypes: CrmActivityType[] = [
+        'call_logged',
+        'email_logged',
+        'consultation_logged',
+        'proposal_logged',
+        'follow_up_scheduled',
+        'note',
+        'ai_agent_recommendation',
+      ];
+      const rawType = sanitizePlainText(req.body?.activityType, 40) as CrmActivityType;
+      const activityType: CrmActivityType = validTypes.includes(rawType) ? rawType : 'note';
+      const summary = sanitizePlainText(req.body?.summary, 1500);
+      if (!summary) {
+        res.status(400).json({ success: false, error: 'Activity summary is required.' });
+        return;
+      }
+      const outcome = await crmService.logActivity({
+        leadId,
+        activityType,
+        summary,
+        actor: req.adminUser!.email,
+        metadata: req.body?.metadata && typeof req.body.metadata === 'object' ? req.body.metadata : {},
+        nextFollowUpAt:
+          typeof req.body?.nextFollowUpAt === 'string' && !Number.isNaN(Date.parse(req.body.nextFollowUpAt))
+            ? new Date(req.body.nextFollowUpAt).toISOString()
+            : undefined,
+      });
+      if (outcome.error || !outcome.activity) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'admin_crm_lead_activity_logged', 'crm_lead_activities', outcome.activity.id, {
+        leadId,
+        activityType,
+      });
+      res.status(201).json({ success: true, activity: outcome.activity });
+    }
+  );
+
+  const buildAnalyticsPayload = async (filters: {
+    from?: string;
+    to?: string;
+    currency?: string;
+    category?: string;
+  }) => {
     const orders = deps.portalRepo.adminListOrders ? await deps.portalRepo.adminListOrders() : [];
     const payments = deps.portalRepo.adminListPayments ? await deps.portalRepo.adminListPayments() : [];
     const projects = deps.portalRepo.adminListProjects ? await deps.portalRepo.adminListProjects() : [];
     const tickets = deps.portalRepo.adminListSupportTickets ? await deps.portalRepo.adminListSupportTickets() : [];
     const users = deps.portalRepo.adminListUsers ? await deps.portalRepo.adminListUsers() : [];
     const subscriptions = deps.portalRepo.adminListSubscriptions ? await deps.portalRepo.adminListSubscriptions() : [];
+    const crmSummary = await crmService.getPipelineSummary();
 
     let inquiriesTotal = 0;
     let appointmentsTotal = 0;
@@ -1067,9 +1306,16 @@ export function createAdminCommandRouter(deps: {
 
     const fromMs = filters.from ? Date.parse(filters.from) : NaN;
     const toMs = filters.to ? Date.parse(filters.to) : NaN;
+    const cleanCategory = filters.category && filters.category !== 'ALL' ? filters.category.trim().toLowerCase() : '';
 
     const filteredOrders = orders.filter((o) => {
       if (filters.currency && filters.currency !== 'ALL' && o.currency !== filters.currency) return false;
+      if (
+        cleanCategory &&
+        !o.items.some((item) => item.productName.toLowerCase().includes(cleanCategory))
+      ) {
+        return false;
+      }
       const ts = Date.parse(o.createdAt);
       if (!Number.isNaN(fromMs) && ts < fromMs) return false;
       if (!Number.isNaN(toMs) && ts > toMs) return false;
@@ -1116,10 +1362,19 @@ export function createAdminCommandRouter(deps: {
     const aiExecutions = deps.workforceService.listExecutions(500);
     const aiUsage = deps.workforceService.listUsage(500);
     const escalations = deps.workforceService.listEscalations();
+    const generatedAt = new Date().toISOString();
 
     return {
-      generatedAt: new Date().toISOString(),
+      generatedAt,
+      dataFreshnessAt: generatedAt,
       dataSourceNote: 'Computed strictly from real persisted platform records. Zero placeholder or fabricated figures.',
+      metricDefinitions: {
+        revenueUsdMinor: 'Sum of verified paid USD payments minus refunded amounts (minor units).',
+        revenuePhpMinor: 'Sum of verified paid PHP payments minus refunded amounts (minor units).',
+        paymentSuccessRatePct: 'Percentage of filtered payment transactions reaching verified paid state.',
+        crmLeadConversionRatePct: 'Percentage of closed CRM leads resulting in won or customer_onboarding.',
+        projectCompletionRatePct: 'Percentage of projects currently in project_completed stage.',
+      },
       filters,
       kpis: {
         registeredCustomers: users.length,
@@ -1141,6 +1396,9 @@ export function createAdminCommandRouter(deps: {
         totalSupportTickets: tickets.length,
         supportResolutionRatePct:
           tickets.length > 0 ? Number(((resolvedTickets / tickets.length) * 100).toFixed(1)) : 0,
+        crmTotalLeads: crmSummary.totalLeads,
+        crmWonLeads: crmSummary.wonLeads,
+        crmLeadConversionRatePct: crmSummary.conversionRatePct,
         aiExecutionsTotal: aiExecutions.length,
         aiPendingApprovals: aiExecutions.filter((e) => e.status === 'pending_approval').length,
         aiOpenEscalations: escalations.filter((e) => e.status !== 'resolved').length,
@@ -1153,6 +1411,7 @@ export function createAdminCommandRouter(deps: {
           approvalStatus: 'approved',
         }).length,
       },
+      crmPipeline: crmSummary,
       topServices: Array.from(serviceCounts.values())
         .sort((a, b) => b.units - a.units)
         .slice(0, 10),
@@ -1167,6 +1426,7 @@ export function createAdminCommandRouter(deps: {
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
         currency: typeof req.query.currency === 'string' ? req.query.currency.toUpperCase() : 'ALL',
+        category: typeof req.query.category === 'string' ? sanitizePlainText(req.query.category, 80) : 'ALL',
       });
       res.json({ success: true, analytics: payload });
     }
@@ -1180,6 +1440,7 @@ export function createAdminCommandRouter(deps: {
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
         currency: typeof req.query.currency === 'string' ? req.query.currency.toUpperCase() : 'ALL',
+        category: typeof req.query.category === 'string' ? sanitizePlainText(req.query.category, 80) : 'ALL',
       });
       const rows = [
         ['metric', 'value'],
