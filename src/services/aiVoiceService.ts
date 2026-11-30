@@ -312,7 +312,11 @@ export class AIVoiceService {
     return this.intentionalStop || gen !== this.sessionGeneration;
   }
 
-  public async startSession(sharedSessionId?: string, sharedSessionToken?: string): Promise<boolean> {
+  public async startSession(
+    sharedSessionId?: string,
+    sharedSessionToken?: string,
+    options?: { micTimeoutMs?: number }
+  ): Promise<boolean> {
     if (sharedSessionId) {
       this.setSessionId(sharedSessionId, sharedSessionToken);
     }
@@ -384,6 +388,7 @@ export class AIVoiceService {
             // handled by await below
           }
         );
+        const micTimeoutMs = Math.max(25, options?.micTimeoutMs ?? 8000);
         stream = await Promise.race([
           gumPromise,
           new Promise<never>((_, reject) => {
@@ -392,7 +397,7 @@ export class AIVoiceService {
               const timeoutErr = new Error('Microphone acquisition timed out.');
               timeoutErr.name = 'TimeoutError';
               reject(timeoutErr);
-            }, 8000);
+            }, micTimeoutMs);
           }),
         ]);
       } catch (micErr) {

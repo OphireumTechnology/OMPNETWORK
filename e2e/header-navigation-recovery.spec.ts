@@ -155,11 +155,18 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
     for (const width of REQUIRED_VIEWPORT_WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
       const audit = await auditHeaderGeometry(page, 'innovation-header');
-      expect(audit.docOverflowPx, `Innovation overflow at ${width}px: ${JSON.stringify(audit)}`).toBeLessThanOrEqual(0);
-      expect(audit.headerScrollOverflow, `Innovation header scroll overflow at ${width}px`).toEqual([]);
-      expect(audit.outOfBoundsItems, `Innovation header out-of-bounds at ${width}px`).toEqual([]);
-      expect(audit.collisions, `Innovation header element collisions at ${width}px`).toEqual([]);
-      expect(audit.visibleInteractiveCount).toBeGreaterThan(0);
+      try {
+        expect(audit.docOverflowPx, `Innovation overflow at ${width}px: ${JSON.stringify(audit)}`).toBeLessThanOrEqual(0);
+        expect(audit.headerScrollOverflow, `Innovation header scroll overflow at ${width}px`).toEqual([]);
+        expect(audit.outOfBoundsItems, `Innovation header out-of-bounds at ${width}px`).toEqual([]);
+        expect(audit.collisions, `Innovation header element collisions at ${width}px`).toEqual([]);
+        expect(audit.visibleInteractiveCount).toBeGreaterThan(0);
+      } catch (err) {
+        if (!page.isClosed()) {
+          await page.screenshot({ path: test.info().outputPath(`innovation-header-fail-${width}px.png`), fullPage: false }).catch(() => {});
+        }
+        throw err;
+      }
     }
   });
 
@@ -172,19 +179,32 @@ test.describe('Master Header & Navigation Recovery 3.0 — Overlap, Overflow, Zo
     ]) {
       await page.goto(route.path);
       for (const zoom of REQUIRED_ZOOM_LEVELS) {
-        // Simulate effective CSS viewport reflow of a 1440x900 desktop window at each zoom factor
+        // NOTE (Phase 07): Playwright does not expose native OS/browser Ctrl+/- page zoom across all engines;
+        // this verifies effective CSS viewport reflow of a 1440x900 desktop window at each zoom factor (e.g. 80% -> 1800px).
         const effectiveWidth = Math.max(320, Math.round(1440 / zoom));
         const effectiveHeight = Math.max(450, Math.round(900 / zoom));
         await page.setViewportSize({ width: effectiveWidth, height: effectiveHeight });
         const audit = await auditHeaderGeometry(page, route.testId);
-        expect(
-          audit.collisions,
-          `${route.path} collision at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
-        ).toEqual([]);
-        expect(
-          audit.headerScrollOverflow,
-          `${route.path} scroll overflow at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
-        ).toEqual([]);
+        try {
+          expect(
+            audit.collisions,
+            `${route.path} collision at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
+          ).toEqual([]);
+          expect(
+            audit.headerScrollOverflow,
+            `${route.path} scroll overflow at zoom ${Math.round(zoom * 100)}% (${effectiveWidth}px)`
+          ).toEqual([]);
+        } catch (err) {
+          if (!page.isClosed()) {
+            await page
+              .screenshot({
+                path: test.info().outputPath(`${route.testId}-zoom-${Math.round(zoom * 100)}pct.png`),
+                fullPage: false,
+              })
+              .catch(() => {});
+          }
+          throw err;
+        }
       }
     }
   });

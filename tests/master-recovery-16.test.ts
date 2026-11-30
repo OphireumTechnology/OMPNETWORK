@@ -259,6 +259,181 @@ describe('Master Recovery 16.0 — Permanent Voice Lifecycle Recovery & Header/N
     }
   });
 
+  it('Phase 05.8: handles mic initialization timeout with late-stream cleanup, AudioContext constructor failure, WebSocket failure/fallback, mid-fetch widget close, rapid start/stop/restart, and audio playback fallback', async () => {
+    const origNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const origWebSocket = (globalThis as Record<string, unknown>).WebSocket;
+    const origAudio = (globalThis as Record<string, unknown>).Audio;
+    const origFetch = globalThis.fetch;
+
+    let lateResolveMic: ((stream: unknown) => void) | null = null;
+    let micMode: 'hang' | 'live' = 'hang';
+    const createdTracks: FakeTrack[] = [];
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: () => {
+            if (micMode === 'hang') {
+              return new Promise((resolve) => {
+                lateResolveMic = resolve;
+              });
+            }
+            const t = createControlledTrack(`fault-track-${createdTracks.length + 1}`);
+            createdTracks.push(t);
+            return Promise.resolve({
+              getTracks: () => [t],
+              getAudioTracks: () => [t],
+            });
+          },
+        },
+      },
+    });
+
+    class ThrowingAudioContext {
+      constructor() {
+        throw new Error('AudioContext blocked by browser autoplay policy');
+      }
+    }
+
+    let wsConnectAttempts = 0;
+    class FailingMockWebSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor() {
+        wsConnectAttempts += 1;
+        setTimeout(() => {
+          this.onerror?.();
+          this.onclose?.();
+        }, 5);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const spokenTexts: string[] = [];
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        isSecureContext: true,
+        location: { hostname: '127.0.0.1', protocol: 'http:', host: '127.0.0.1:3000' },
+        AudioContext: ThrowingAudioContext,
+        speechSynthesis: {
+          getVoices: () => [],
+          speak: (u: { text: string; onend?: () => void }) => {
+            spokenTexts.push(u.text);
+            setTimeout(() => u.onend?.(), 5);
+          },
+          cancel: () => {},
+        },
+      },
+    });
+    (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = class {
+      text: string;
+      onend?: () => void;
+      onerror?: () => void;
+      constructor(text: string) {
+        this.text = text;
+      }
+    };
+    (globalThis as Record<string, unknown>).WebSocket = FailingMockWebSocket;
+    (globalThis as Record<string, unknown>).Audio = class {
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = '';
+      pause() {}
+      play() {
+        return Promise.reject(new Error('Autoplay blocked'));
+      }
+    };
+
+    try {
+      // 1. Microphone acquisition timeout + late-resolving stream MUST be stopped immediately
+      const voice = new AIVoiceService();
+      const errors: string[] = [];
+      voice.setCallbacks({ onError: (m) => errors.push(m) });
+
+      const timedOut = await voice.startSession('mr16-timeout', undefined, { micTimeoutMs: 40 });
+      assert.equal(timedOut, false);
+      assert.equal(voice.getStatus(), 'disconnected');
+      assert.ok(errors.some((e) => e.toLowerCase().includes('timed out')));
+
+      const lateTrack = createControlledTrack('late-timeout-track');
+      assert.ok(lateResolveMic);
+      lateResolveMic({
+        getTracks: () => [lateTrack],
+        getAudioTracks: () => [lateTrack],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(lateTrack.readyState, 'ended', 'Late stream arriving after TimeoutError must be stopped immediately');
+
+      // 2. AudioContext constructor failure + WebSocket failure -> graceful fallback to fallback_http & audio playback
+      micMode = 'live';
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.includes('/api/voice/speak')) {
+          return {
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ audioBase64: Buffer.from('RIFF').toString('base64'), mimeType: 'audio/wav' }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            sessionId: 'mr16-ws-fallback',
+            sessionToken: 'mr16-ws-token-0123456789abcdef',
+            serverGeminiAvailable: true,
+          }),
+        };
+      }) as unknown as typeof fetch;
+
+      const startedWithWsFallback = await voice.startSession('mr16-ws-fallback');
+      assert.equal(startedWithWsFallback, true);
+      assert.ok(wsConnectAttempts >= 1, 'Should attempt live WebSocket when serverGeminiAvailable is true');
+      assert.equal(voice.getTransport(), 'fallback_http', 'Failed WebSocket must degrade cleanly to fallback_http');
+      await new Promise((r) => setTimeout(r, 25));
+      assert.ok(spokenTexts.length >= 1, 'Blocked HTMLAudioElement.play() must fall back cleanly to SpeechSynthesis');
+
+      // 3. Rapid stop & immediate restart while /api/voice/session is aborted mid-flight
+      voice.stopSession();
+      let fetchAborted = false;
+      globalThis.fetch = ((_url: unknown, init?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            fetchAborted = true;
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        })) as unknown as typeof fetch;
+
+      const midFlightStart = voice.startSession('mr16-mid-fetch-abort');
+      await new Promise((r) => setTimeout(r, 15));
+      voice.stopSession();
+      const midFlightResult = await midFlightStart;
+      assert.equal(midFlightResult, false, 'Closing widget mid-initialization must cancel session cleanly');
+      assert.equal(fetchAborted, true, 'In-flight /api/voice/session request must be aborted on stopSession');
+      assert.ok(createdTracks.every((t) => t.readyState === 'ended'), 'Zero live tracks may remain after rapid stop');
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as Record<string, unknown>).WebSocket = origWebSocket;
+      (globalThis as Record<string, unknown>).Audio = origAudio;
+      delete (globalThis as Record<string, unknown>).SpeechSynthesisUtterance;
+      if (origNavigatorDescriptor) Object.defineProperty(globalThis, 'navigator', origNavigatorDescriptor);
+      else delete (globalThis as Record<string, unknown>).navigator;
+      if (origWindowDescriptor) Object.defineProperty(globalThis, 'window', origWindowDescriptor);
+      else delete (globalThis as Record<string, unknown>).window;
+    }
+  });
+
   it('Phase 06–08: enforces Header & Navigation Recovery 4.0 geometry breakpoints, click-after-hover dropdown promotion, voice bar non-clipping layout, and safe Playwright diagnostics', async () => {
     const [headerSrc, innovationLayoutSrc, dropdownSrc, widgetSrc, e2eVoiceSrc, cssSrc] = await Promise.all([
       fs.readFile(path.join(ROOT_DIR, 'src/components/Header.tsx'), 'utf8'),
