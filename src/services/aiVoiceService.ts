@@ -475,10 +475,7 @@ export class AIVoiceService {
           if (initialState === 'suspended' || initialState === 'interrupted') {
             await this.resumeAudioContextSafely(captureCtx, 400);
           }
-          if (this.isStaleSession(gen)) {
-            this.cleanupAudioContextNodesOnly();
-            return false;
-          }
+          if (this.isStaleSession(gen)) return false;
 
           if ((captureCtx.state as string) !== 'closed') {
             const source = captureCtx.createMediaStreamSource(stream);
@@ -495,11 +492,13 @@ export class AIVoiceService {
             }
           }
         } catch {
+          if (this.isStaleSession(gen)) return false;
           // Clean up partial AudioContext resources while preserving the authorized MediaStream
           this.cleanupAudioContextNodesOnly();
         }
       }
 
+      if (this.isStaleSession(gen)) return false;
       this.setLifecycleState('CONNECTING');
 
       // Negotiate voice session & continuity metadata over HTTP first
@@ -561,7 +560,7 @@ export class AIVoiceService {
         );
       } finally {
         if (sessionTimer) clearTimeout(sessionTimer);
-        this.sessionAbortController = null;
+        if (gen === this.sessionGeneration) this.sessionAbortController = null;
       }
 
       // Only allocate 16kHz PCM capture worklet & 24kHz playback AudioContext when live Gemini WebSocket is enabled.
@@ -825,6 +824,8 @@ export class AIVoiceService {
         if (workletTimer) clearTimeout(workletTimer);
       }
     }
+
+    if (this.isStaleSession(gen) || this.captureAudioContext !== ctx) return;
 
     // Legacy ScriptProcessorNode fallback for older browsers or stalled AudioWorklet threads
     if (typeof ctx.createScriptProcessor === 'function') {
