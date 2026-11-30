@@ -156,9 +156,9 @@ export class MultimediaStudioService {
   private async persistProject(project: StudioProductionProject): Promise<void> {
     if (this.postgresPool?.isConfigured) {
       await this.postgresPool.query(
-        `INSERT INTO public.portal_domain_records (namespace, record_key, payload, updated_at)
+        `INSERT INTO public.portal_domain_records (domain, record_id, payload, updated_at)
          VALUES ($1, $2, $3::jsonb, NOW())
-         ON CONFLICT (namespace, record_key)
+         ON CONFLICT (domain, record_id)
          DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
         [DOMAIN_NAMESPACE, project.id, JSON.stringify(project)]
       );
@@ -171,7 +171,7 @@ export class MultimediaStudioService {
   public async listProjects(): Promise<StudioProductionProject[]> {
     if (this.postgresPool?.isConfigured) {
       const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
-        `SELECT payload FROM public.portal_domain_records WHERE namespace = $1 ORDER BY updated_at DESC LIMIT 100`,
+        `SELECT payload FROM public.portal_domain_records WHERE domain = $1 ORDER BY updated_at DESC LIMIT 100`,
         [DOMAIN_NAMESPACE]
       );
       return rows.map((r) => r.payload);
@@ -183,7 +183,7 @@ export class MultimediaStudioService {
   public async getProject(id: string): Promise<StudioProductionProject | null> {
     if (this.postgresPool?.isConfigured) {
       const { rows } = await this.postgresPool.query<{ payload: StudioProductionProject }>(
-        `SELECT payload FROM public.portal_domain_records WHERE namespace = $1 AND record_key = $2 LIMIT 1`,
+        `SELECT payload FROM public.portal_domain_records WHERE domain = $1 AND record_id = $2 LIMIT 1`,
         [DOMAIN_NAMESPACE, id]
       );
       return rows[0]?.payload ?? null;
