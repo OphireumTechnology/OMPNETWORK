@@ -146,11 +146,11 @@ export async function applyMigrationsWithQueryable(queryable, options = {}) {
     const { rows: authCheck } = await queryable.query(
       "SELECT to_regclass('auth.users') AS auth_users, to_regclass('storage.buckets') AS storage_buckets"
     );
-    if (!authCheck[0]?.auth_users || !authCheck[0]?.storage_buckets) {
+    if (!dryRun && (!authCheck[0]?.auth_users || !authCheck[0]?.storage_buckets)) {
       await execMultiStatement(queryable, STANDALONE_COMPAT_SHIM);
     }
 
-    await execMultiStatement(
+    if (!dryRun) await execMultiStatement(
       queryable,
       `
       CREATE TABLE IF NOT EXISTS public.schema_migrations (
@@ -164,9 +164,11 @@ export async function applyMigrationsWithQueryable(queryable, options = {}) {
     `
     );
 
-    const { rows: existingRows } = await queryable.query(
-      'SELECT version, filename, sha256_checksum FROM public.schema_migrations ORDER BY version ASC'
-    );
+    // In dry-run the ledger may not exist yet; treat that as "nothing applied" without creating it.
+    const ledgerExists = !dryRun || (await queryable.query("SELECT to_regclass('public.schema_migrations') AS r")).rows[0]?.r;
+    const { rows: existingRows } = ledgerExists
+      ? await queryable.query('SELECT version, filename, sha256_checksum FROM public.schema_migrations ORDER BY version ASC')
+      : { rows: [] };
     const existingByVersion = new Map(existingRows.map((r) => [String(r.version), r]));
 
     for (const mig of migrations) {
