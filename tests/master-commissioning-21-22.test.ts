@@ -236,7 +236,7 @@ test('DEF-053: CRM & Studio fail closed in production without PostgreSQL, enforc
   });
   assert.equal(conflict.statusCode, 409);
 
-  // Verified byteLength + 64-hex SHA-256 earns uploaded_verified
+  // Client-provided length and checksum alone cannot establish stored-byte integrity
   const validSha = crypto.createHash('sha256').update('verified-video-bytes').digest('hex');
   const verified = await studio.registerAssetOrRenderJob({
     projectId: proj.id,
@@ -248,8 +248,8 @@ test('DEF-053: CRM & Studio fail closed in production without PostgreSQL, enforc
     expectedVersion: 2,
     actor: 'producer@ophireum.test',
   });
-  assert.equal(verified.asset?.providerStatus, 'uploaded_verified');
-  assert.equal(verified.asset?.checksumSha256, validSha);
+  assert.equal(verified.asset?.providerStatus, 'unverified_storage_reference');
+  assert.notEqual(verified.asset?.checksumSha256, validSha);
   assert.equal(verified.project?.version, 3);
 });
 
