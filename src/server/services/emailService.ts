@@ -75,6 +75,7 @@ export class ResendEmailTransport implements EmailTransport {
     if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@ophireummultimedia\.com$/i.test(mailbox)) {
       return { status: 'failed', error: 'Sender must use the authorized OPHIREUM corporate domain.' };
     }
+    const branded = renderCorporateEmail(params.subject, params.text);
     try {
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -87,8 +88,8 @@ export class ResendEmailTransport implements EmailTransport {
           from: `OPHIREUM MULTIMEDIA PRODUCTION <${mailbox}>`,
           to: [params.to],
           subject: params.subject,
-          html: params.html,
-          text: params.text,
+          html: branded.html,
+          text: branded.text,
           reply_to: mailbox,
         }),
       });
@@ -161,13 +162,12 @@ export class TransactionalEmailService {
     }
 
     const attemptNumber = item.deliveryAttempts + 1;
-    const branded = renderCorporateEmail(item.subject, transientBody?.textBody ?? item.textBody);
     const result = await this.transport.send({
       to: item.recipientEmail,
       from: this.fromAddress,
       subject: item.subject,
-      html: branded.html,
-      text: branded.text,
+      html: transientBody?.htmlBody ?? item.htmlBody,
+      text: transientBody?.textBody ?? item.textBody,
       idempotencyKey: item.dedupeKey,
     });
 
