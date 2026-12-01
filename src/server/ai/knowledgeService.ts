@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { AdminRole } from '../db/types';
 import { redactSensitiveText } from '../resilience';
 import { isRestrictedBrandingDocument } from './brandingConfidentiality';
+import type { AiProviderGovernanceService } from './providerGovernance';
 
 export type RetrievalMode =
   | 'LIVE_SEMANTIC_RETRIEVAL'
@@ -337,6 +338,7 @@ export class CentralKnowledgeService {
   private readonly embeddingModel: string;
   private readonly embeddingDimensions: number;
   private readonly supabaseClient: any | null;
+  private aiGovernance: AiProviderGovernanceService | null = null;
 
   constructor(
     aiClientOrOptions?:
@@ -348,6 +350,7 @@ export class CentralKnowledgeService {
           strictProductionEmbeddings?: boolean;
           embeddingModel?: string;
           supabaseClient?: any | null;
+          aiGovernance?: AiProviderGovernanceService | null;
         }
   ) {
     let strictOverride: boolean | undefined;
@@ -358,6 +361,7 @@ export class CentralKnowledgeService {
       this.aiClient = aiClientOrOptions;
     } else if (aiClientOrOptions && typeof aiClientOrOptions === 'object') {
       strictOverride = aiClientOrOptions.strictProductionEmbeddings;
+      this.aiGovernance = aiClientOrOptions.aiGovernance ?? null;
       modelOverride = aiClientOrOptions.embeddingModel;
       supaOverride = aiClientOrOptions.supabaseClient ?? null;
       if (aiClientOrOptions.aiClient !== undefined) {
@@ -437,8 +441,37 @@ export class CentralKnowledgeService {
     return [...values, ...new Array<number>(this.embeddingDimensions - values.length).fill(0)];
   }
 
+  public setAiGovernance(governance: AiProviderGovernanceService | null): void {
+    this.aiGovernance = governance;
+  }
+
   private async embedText(text: string): Promise<{ vector: number[]; provider: 'gemini' | 'deterministic_dev_hash' }> {
     if (this.aiClient) {
+      const estimatedTokens = Math.min(2048, Math.max(32, Math.ceil(text.slice(0, 2000).length / 4)));
+      const estimatedCostUsd = Number(((estimatedTokens / 1000) * 0.0001).toFixed(6));
+      const reservation = this.aiGovernance
+        ? await this.aiGovernance.reserveExecutionDurable({
+            agentCode: 'A18',
+            tenantKey: 'knowledge_embeddings',
+            estimatedTokens,
+            estimatedCostUsd,
+          })
+        : null;
+
+      if (reservation && !reservation.allowed) {
+        if (this.strictProductionEmbeddings) {
+          throw new EmbeddingProviderUnavailableError(
+            `Embedding execution blocked by AI governance (${reservation.code || 'AI_GOVERNANCE_DENIED'}): ${
+              reservation.reason || 'governance limit active'
+            }`
+          );
+        }
+        return {
+          vector: deterministicLocalEmbedding(text, this.embeddingDimensions),
+          provider: 'deterministic_dev_hash',
+        };
+      }
+
       let lastError: unknown;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
@@ -451,6 +484,12 @@ export class CentralKnowledgeService {
           });
           const values = res.embeddings?.[0]?.values;
           if (Array.isArray(values) && values.length > 0) {
+            if (reservation) {
+              await reservation.reconcile({
+                actualCostUsd: estimatedCostUsd,
+                actualTokens: estimatedTokens,
+              });
+            }
             return {
               vector: this.normalizeVectorDimensions(values),
               provider: 'gemini',
@@ -462,6 +501,9 @@ export class CentralKnowledgeService {
             await new Promise((r) => setTimeout(r, 150));
           }
         }
+      }
+      if (reservation) {
+        await reservation.release('embedding_provider_error');
       }
       if (this.strictProductionEmbeddings) {
         throw new EmbeddingProviderUnavailableError(

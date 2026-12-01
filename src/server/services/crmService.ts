@@ -154,6 +154,15 @@ function mapActivityRow(row: Record<string, any>): CrmLeadActivityRecord {
   };
 }
 
+export class CrmPersistenceUnavailableError extends Error {
+  public readonly statusCode = 503;
+  public readonly code = 'CRM_DATABASE_UNAVAILABLE';
+  constructor(message = 'Production CRM persistence requires a configured PostgreSQL database; in-memory fallback is disabled in production.') {
+    super(message);
+    this.name = 'CrmPersistenceUnavailableError';
+  }
+}
+
 export class EnterpriseCrmService {
   private readonly pgPool?: PostgresPoolManager;
   private readonly leads: CrmLeadRecord[] = [];
@@ -165,6 +174,35 @@ export class EnterpriseCrmService {
 
   private get usePostgres(): boolean {
     return Boolean(this.pgPool && this.pgPool.isConfigured);
+  }
+
+  private assertDurablePersistenceAllowed(): void {
+    if (!this.usePostgres && process.env.NODE_ENV === 'production') {
+      throw new CrmPersistenceUnavailableError();
+    }
+  }
+
+  async findDuplicateLeads(email: string, organizationName?: string): Promise<CrmLeadRecord[]> {
+    this.assertDurablePersistenceAllowed();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanOrg = (organizationName || '').trim().toLowerCase();
+    if (!cleanEmail) return [];
+    if (this.usePostgres && this.pgPool) {
+      const { rows } = await this.pgPool.query<Record<string, any>>(
+        `SELECT * FROM public.crm_leads
+         WHERE LOWER(email) = $1
+            OR ($2 <> '' AND LOWER(organization_name) = $2)
+         ORDER BY updated_at DESC
+         LIMIT 10`,
+        [cleanEmail, cleanOrg]
+      );
+      return rows.map(mapLeadRow);
+    }
+    return this.leads.filter(
+      (l) =>
+        l.email.toLowerCase() === cleanEmail ||
+        (Boolean(cleanOrg) && l.organizationName.toLowerCase() === cleanOrg)
+    );
   }
 
   async createLead(input: {
@@ -181,7 +219,9 @@ export class EnterpriseCrmService {
     notes?: string;
     tags?: string[];
     createdBy: string;
-  }): Promise<{ lead: CrmLeadRecord; initialActivity: CrmLeadActivityRecord }> {
+  }): Promise<{ lead: CrmLeadRecord; initialActivity: CrmLeadActivityRecord; potentialDuplicates?: CrmLeadRecord[] }> {
+    this.assertDurablePersistenceAllowed();
+    const potentialDuplicates = await this.findDuplicateLeads(input.email, input.organizationName);
     const id = crypto.randomUUID();
     const year = new Date().getUTCFullYear();
     const leadReference = `OPM-CRM-${year}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -229,9 +269,18 @@ export class EnterpriseCrmService {
       id: crypto.randomUUID(),
       leadId: id,
       activityType: 'lead_created',
-      summary: `Lead captured from source "${lead.source}" with initial evidence score ${qualificationScore}/100.`,
+      summary: `Lead captured from source "${lead.source}" with initial evidence score ${qualificationScore}/100.${
+        potentialDuplicates.length > 0
+          ? ` (${potentialDuplicates.length} existing matching lead(s) detected.)`
+          : ''
+      }`,
       actor: input.createdBy,
-      metadata: { stage: lead.stage, qualificationScore, source: lead.source },
+      metadata: {
+        stage: lead.stage,
+        qualificationScore,
+        source: lead.source,
+        duplicateReferences: potentialDuplicates.map((d) => d.leadReference),
+      },
       createdAt: now,
     };
 
@@ -285,12 +334,12 @@ export class EnterpriseCrmService {
           ]
         );
       });
-      return { lead, initialActivity };
+      return { lead, initialActivity, potentialDuplicates };
     }
 
     this.leads.push(lead);
     this.activities.push(initialActivity);
-    return { lead: { ...lead }, initialActivity: { ...initialActivity } };
+    return { lead: { ...lead }, initialActivity: { ...initialActivity }, potentialDuplicates };
   }
 
   async listLeads(filters?: {
@@ -299,6 +348,7 @@ export class EnterpriseCrmService {
     source?: string;
     q?: string;
   }): Promise<CrmLeadRecord[]> {
+    this.assertDurablePersistenceAllowed();
     if (this.usePostgres && this.pgPool) {
       const clauses: string[] = [];
       const params: unknown[] = [];
@@ -347,6 +397,7 @@ export class EnterpriseCrmService {
   async getLeadDetail(
     leadId: string
   ): Promise<{ lead: CrmLeadRecord; activities: CrmLeadActivityRecord[] } | null> {
+    this.assertDurablePersistenceAllowed();
     if (this.usePostgres && this.pgPool) {
       const { rows } = await this.pgPool.query<Record<string, any>>(
         'SELECT * FROM public.crm_leads WHERE id = $1 LIMIT 1',

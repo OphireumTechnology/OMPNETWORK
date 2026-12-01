@@ -1,6 +1,7 @@
 import { DatabaseRepository, SolutionRequestRecord, AppointmentRecord, EmailOutboxRecord } from '../db/types';
 import { escapeHtml } from '../validation';
 import { logStructured } from '../logger';
+import crypto from 'crypto';
 import { COMPANY_CONFIG } from '../../data/companyConfig';
 import { BRAND_ASSETS } from '../../data/brandAssets';
 
@@ -130,7 +131,11 @@ export class TransactionalEmailService {
     return status === 'sent' || status === 'provider_accepted' || status === 'delivered';
   }
 
-  private async dispatchOutboxItem(item: EmailOutboxRecord, correlationId?: string): Promise<EmailOutboxRecord['status']> {
+  private async dispatchOutboxItem(
+    item: EmailOutboxRecord,
+    correlationId?: string,
+    transientBody?: { htmlBody: string; textBody: string }
+  ): Promise<EmailOutboxRecord['status']> {
     // Duplicate-send guard: never re-dispatch messages already accepted by provider or confirmed delivered
     if (this.isAlreadyDispatchedOrDelivered(item.status)) {
       return item.status;
@@ -141,8 +146,8 @@ export class TransactionalEmailService {
       to: item.recipientEmail,
       from: this.fromAddress,
       subject: item.subject,
-      html: item.htmlBody,
-      text: item.textBody,
+      html: transientBody?.htmlBody ?? item.htmlBody,
+      text: transientBody?.textBody ?? item.textBody,
       idempotencyKey: item.dedupeKey,
     });
 
@@ -650,6 +655,19 @@ export class TransactionalEmailService {
     };
   }
 
+  private buildPortalEmailHtml(headerSubtitle: string, bodyHtml: string): string {
+    return `
+      <div style="font-family:Inter,Arial,sans-serif;background:#0B1220;color:#E2E8F0;padding:24px;border-radius:12px;">
+        ${renderOfficialEmailHeader(headerSubtitle)}
+        ${bodyHtml}
+        <p style="font-size:12px;color:#94A3B8;border-top:1px solid #1E293B;padding-top:12px;margin-top:20px;">
+          OPHIREUM MULTIMEDIA PRODUCTION · ${escapeHtml(COMPANY_CONFIG.address.fullFormatted)}<br/>
+          Support &amp; Executive Contact: ${escapeHtml(COMPANY_CONFIG.mobile)}
+        </p>
+      </div>
+    `;
+  }
+
   private async enqueuePortalTransactionalEmail(input: {
     dedupeKey: string;
     entityType: 'solution_request' | 'appointment';
@@ -660,18 +678,16 @@ export class TransactionalEmailService {
     subject: string;
     bodyHtml: string;
     textBody: string;
+    storedBodyHtml?: string;
+    storedTextBody?: string;
     correlationId?: string;
   }): Promise<EmailOutboxRecord['status']> {
-    const htmlBody = `
-      <div style="font-family:Inter,Arial,sans-serif;background:#0B1220;color:#E2E8F0;padding:24px;border-radius:12px;">
-        ${renderOfficialEmailHeader(input.headerSubtitle)}
-        ${input.bodyHtml}
-        <p style="font-size:12px;color:#94A3B8;border-top:1px solid #1E293B;padding-top:12px;margin-top:20px;">
-          OPHIREUM MULTIMEDIA PRODUCTION · ${escapeHtml(COMPANY_CONFIG.address.fullFormatted)}<br/>
-          Support &amp; Executive Contact: ${escapeHtml(COMPANY_CONFIG.mobile)}
-        </p>
-      </div>
-    `;
+    const liveHtmlBody = this.buildPortalEmailHtml(input.headerSubtitle, input.bodyHtml);
+    const persistedHtmlBody = input.storedBodyHtml
+      ? this.buildPortalEmailHtml(input.headerSubtitle, input.storedBodyHtml)
+      : liveHtmlBody;
+    const persistedTextBody = input.storedTextBody ?? input.textBody;
+
     const outbox = await this.db.createOutboxRecord({
       dedupeKey: input.dedupeKey,
       entityType: input.entityType,
@@ -679,12 +695,18 @@ export class TransactionalEmailService {
       recipientEmail: input.recipientEmail,
       notificationType: input.notificationType,
       subject: input.subject,
-      htmlBody,
-      textBody: input.textBody,
+      htmlBody: persistedHtmlBody,
+      textBody: persistedTextBody,
     });
     return outbox.record.status === 'sent'
       ? 'sent'
-      : await this.dispatchOutboxItem(outbox.record, input.correlationId);
+      : await this.dispatchOutboxItem(
+          outbox.record,
+          input.correlationId,
+          input.storedBodyHtml || input.storedTextBody
+            ? { htmlBody: liveHtmlBody, textBody: input.textBody }
+            : undefined
+        );
   }
 
   public async enqueueAndSendRegistrationVerificationEmail(input: {
@@ -696,8 +718,9 @@ export class TransactionalEmailService {
   }): Promise<EmailOutboxRecord['status']> {
     const safeName = escapeHtml(input.fullName);
     const safeToken = escapeHtml(input.verificationToken);
+    const tokenDigest = crypto.createHash('sha256').update(input.verificationToken).digest('hex').slice(0, 12);
     return this.enqueuePortalTransactionalEmail({
-      dedupeKey: `reg-verify-${input.userId}-${input.verificationToken.slice(0, 8)}`,
+      dedupeKey: `reg-verify-${input.userId}-${tokenDigest}`,
       entityType: 'solution_request',
       entityReference: input.userId,
       recipientEmail: input.email,
@@ -706,6 +729,8 @@ export class TransactionalEmailService {
       subject: 'Verify Your OPHIREUM Client Portal Email Address',
       bodyHtml: `<p>Welcome ${safeName},</p><p>Use the verification code below inside the OPHIREUM Client Portal to confirm your email address:</p><p style="font-family:monospace;font-size:15px;color:#00C2C7;background:#111827;padding:12px;border-radius:8px;">${safeToken}</p>`,
       textBody: `Welcome ${input.fullName},\n\nVerify your OPHIREUM Client Portal account using token: ${input.verificationToken}`,
+      storedBodyHtml: `<p>Welcome ${safeName},</p><p>Verification token dispatched out-of-band [REDACTED_VERIFICATION_TOKEN].</p>`,
+      storedTextBody: `Welcome ${input.fullName},\n\nVerification token dispatched out-of-band [REDACTED_VERIFICATION_TOKEN].`,
       correlationId: input.correlationId,
     });
   }
@@ -716,8 +741,9 @@ export class TransactionalEmailService {
     resetToken: string;
     correlationId?: string;
   }): Promise<EmailOutboxRecord['status']> {
+    const tokenDigest = crypto.createHash('sha256').update(input.resetToken).digest('hex').slice(0, 12);
     return this.enqueuePortalTransactionalEmail({
-      dedupeKey: `pwd-reset-${input.userId}-${input.resetToken.slice(0, 8)}`,
+      dedupeKey: `pwd-reset-${input.userId}-${tokenDigest}`,
       entityType: 'solution_request',
       entityReference: input.userId,
       recipientEmail: input.email,
@@ -726,6 +752,8 @@ export class TransactionalEmailService {
       subject: 'OPHIREUM Account Password Reset Instructions',
       bodyHtml: `<p>A password reset was requested for your OPHIREUM Client Portal account.</p><p>Enter this single-use reset token (valid for 1 hour):</p><p style="font-family:monospace;font-size:15px;color:#00C2C7;background:#111827;padding:12px;border-radius:8px;">${escapeHtml(input.resetToken)}</p><p>If you did not request this, you can safely ignore this message.</p>`,
       textBody: `OPHIREUM Password Reset Token (valid 1 hour): ${input.resetToken}`,
+      storedBodyHtml: `<p>A password reset was requested for your OPHIREUM Client Portal account.</p><p>Single-use recovery token delivered strictly in-flight: [REDACTED_RECOVERY_TOKEN]</p>`,
+      storedTextBody: `OPHIREUM Password Reset Token (valid 1 hour): [REDACTED_RECOVERY_TOKEN]`,
       correlationId: input.correlationId,
     });
   }
@@ -781,10 +809,16 @@ export class TransactionalEmailService {
     projectTitle: string;
     newStage: string;
     recipientEmail: string;
+    eventId?: string;
     correlationId?: string;
   }): Promise<EmailOutboxRecord['status']> {
+    const deterministicHash = crypto
+      .createHash('sha256')
+      .update(`${input.projectReference}|${input.newStage}|${input.recipientEmail.toLowerCase()}|${input.eventId || ''}`)
+      .digest('hex')
+      .slice(0, 16);
     return this.enqueuePortalTransactionalEmail({
-      dedupeKey: `proj-upd-${input.projectReference}-${input.newStage}-${Date.now()}`,
+      dedupeKey: `proj-upd-${input.projectReference}-${deterministicHash}`,
       entityType: 'solution_request',
       entityReference: input.projectReference,
       recipientEmail: input.recipientEmail,
@@ -801,10 +835,16 @@ export class TransactionalEmailService {
     projectReference: string;
     deliverableTitle: string;
     recipientEmail: string;
+    eventId?: string;
     correlationId?: string;
   }): Promise<EmailOutboxRecord['status']> {
+    const deterministicHash = crypto
+      .createHash('sha256')
+      .update(`${input.projectReference}|${input.deliverableTitle}|${input.recipientEmail.toLowerCase()}|${input.eventId || ''}`)
+      .digest('hex')
+      .slice(0, 16);
     return this.enqueuePortalTransactionalEmail({
-      dedupeKey: `deliv-ready-${input.projectReference}-${input.deliverableTitle.slice(0, 24)}-${Date.now()}`,
+      dedupeKey: `deliv-ready-${input.projectReference}-${deterministicHash}`,
       entityType: 'solution_request',
       entityReference: input.projectReference,
       recipientEmail: input.recipientEmail,
@@ -822,10 +862,16 @@ export class TransactionalEmailService {
     subject: string;
     replyPreview: string;
     recipientEmail: string;
+    eventId?: string;
     correlationId?: string;
   }): Promise<EmailOutboxRecord['status']> {
+    const deterministicHash = crypto
+      .createHash('sha256')
+      .update(`${input.ticketNumber}|${input.replyPreview.slice(0, 200)}|${input.recipientEmail.toLowerCase()}|${input.eventId || ''}`)
+      .digest('hex')
+      .slice(0, 16);
     return this.enqueuePortalTransactionalEmail({
-      dedupeKey: `ticket-reply-${input.ticketNumber}-${Date.now()}`,
+      dedupeKey: `ticket-reply-${input.ticketNumber}-${deterministicHash}`,
       entityType: 'solution_request',
       entityReference: input.ticketNumber,
       recipientEmail: input.recipientEmail,

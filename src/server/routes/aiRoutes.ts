@@ -14,7 +14,16 @@ import {
   GEMINI_CAPABILITY_MATRIX,
   SUPPORTED_GEMINI_MODELS,
 } from '../ai/providerGovernance';
-import { MultimediaStudioService, StudioMediaKind, StudioProductionProject } from '../ai/studioService';
+import {
+  MultimediaStudioService,
+  StudioMediaKind,
+  StudioProductionProject,
+  StudioPersistenceUnavailableError,
+} from '../ai/studioService';
+import type {
+  AiWorkforceCommandCenterService,
+  WorkflowStepDefinition,
+} from '../ai/commandCenterService';
 
 const VALID_KB_CATEGORIES: KnowledgeDocumentRecord['category'][] = [
   'company_policy',
@@ -34,10 +43,11 @@ export function createAiRouter(deps: {
   aiClient: GoogleGenAI | null;
   aiGovernance?: AiProviderGovernanceService;
   studioService?: MultimediaStudioService;
+  commandCenterService?: AiWorkforceCommandCenterService;
 }): Router {
   const router = Router();
-  const { authService, db, workforceService, knowledgeService, aiClient, aiGovernance } = deps;
-  const studioService = deps.studioService ?? new MultimediaStudioService(null, aiClient);
+  const { authService, db, workforceService, knowledgeService, aiClient, aiGovernance, commandCenterService } = deps;
+  const studioService = deps.studioService ?? new MultimediaStudioService(null, aiClient, aiGovernance ?? null);
 
   const audit = async (
     req: AuthenticatedAdminRequest,
@@ -815,6 +825,9 @@ export function createAiRouter(deps: {
         mimeType: sanitizePlainText(req.body?.mimeType, 80) || undefined,
         storageKey: sanitizePlainText(req.body?.storageKey, 240) || undefined,
         contentSeed: sanitizePlainText(req.body?.contentSeed, 500) || undefined,
+        verifiedChecksumSha256: sanitizePlainText(req.body?.verifiedChecksumSha256, 80) || undefined,
+        byteLength: typeof req.body?.byteLength === 'number' ? req.body.byteLength : undefined,
+        expectedVersion: typeof req.body?.expectedVersion === 'number' ? req.body.expectedVersion : undefined,
         notes: sanitizePlainText(req.body?.notes, 500) || undefined,
         actor: req.adminUser!.email,
       });
@@ -826,6 +839,7 @@ export function createAiRouter(deps: {
         kind: rawKind,
         version: outcome.asset?.version,
         jobStatus: outcome.job?.status,
+        providerStatus: outcome.asset?.providerStatus,
       });
       res.status(201).json({
         success: true,
@@ -841,7 +855,9 @@ export function createAiRouter(deps: {
     authService.requirePermission('ai.execute'),
     async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.id, 80);
-      const outcome = await studioService.generateSubtitles(projectId, req.adminUser!.email);
+      const expectedVersion =
+        typeof req.body?.expectedVersion === 'number' ? req.body.expectedVersion : undefined;
+      const outcome = await studioService.generateSubtitles(projectId, req.adminUser!.email, expectedVersion);
       if (outcome.error || !outcome.project) {
         res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
         return;
@@ -873,6 +889,7 @@ export function createAiRouter(deps: {
         decision: rawDecision,
         actor: req.adminUser!.email,
         note: sanitizePlainText(req.body?.note, 500) || undefined,
+        expectedVersion: typeof req.body?.expectedVersion === 'number' ? req.body.expectedVersion : undefined,
       });
       if (outcome.error || !outcome.project) {
         res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
@@ -884,6 +901,540 @@ export function createAiRouter(deps: {
       res.status(200).json({ success: true, project: outcome.project });
     }
   );
+
+  // =========================================================================
+  // AUTONOMOUS AI WORKFORCE COMMAND CENTER 22.0 ROUTES (Phase 22)
+  // =========================================================================
+  const requireCommandCenter = (res: Response): AiWorkforceCommandCenterService | null => {
+    if (!commandCenterService) {
+      res.status(503).json({
+        success: false,
+        error: 'Autonomous AI Workforce Command Center service is not initialized.',
+      });
+      return null;
+    }
+    return commandCenterService;
+  };
+
+  router.get(
+    '/command-center/overview',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const overview = await cc.getExecutiveOverview();
+      res.status(200).json({ success: true, overview });
+    }
+  );
+
+  router.get(
+    '/command-center/agents',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const directory = await cc.listAgentDirectory();
+      res.status(200).json({ success: true, ...directory });
+    }
+  );
+
+  router.patch(
+    '/command-center/agents/:code/config',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const role = req.adminUser?.role;
+      if (!role || !['super_admin', 'admin', 'operations_manager'].includes(role)) {
+        res.status(403).json({
+          success: false,
+          error: 'Updating versioned AI agent configurations requires super_admin, admin, or operations_manager role.',
+        });
+        return;
+      }
+      const agentCode = sanitizePlainText(req.params.code, 16);
+      const outcome = await cc.updateAgentConfig({
+        agentCode,
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        modelId: typeof req.body?.modelId === 'string' ? sanitizePlainText(req.body.modelId, 80) : undefined,
+        promptVersion: typeof req.body?.promptVersion === 'string' ? sanitizePlainText(req.body.promptVersion, 32) : undefined,
+        maxTokens: typeof req.body?.maxTokens === 'number' ? req.body.maxTokens : undefined,
+        dailySpendCapUsd: typeof req.body?.dailySpendCapUsd === 'number' ? req.body.dailySpendCapUsd : undefined,
+        requiresHumanApproval:
+          typeof req.body?.requiresHumanApproval === 'boolean' ? req.body.requiresHumanApproval : undefined,
+        allowedTools: Array.isArray(req.body?.allowedTools) ? req.body.allowedTools : undefined,
+        notes: typeof req.body?.notes === 'string' ? sanitizePlainText(req.body.notes, 400) : undefined,
+        updatedBy: req.adminUser!.email,
+      });
+      if (outcome.error || !outcome.config) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_agent_config_updated', 'ai_agent_config_versions', outcome.config.id, {
+        agentCode: outcome.config.agentCode,
+        version: outcome.config.version,
+        enabled: outcome.config.enabled,
+        modelId: outcome.config.modelId,
+      });
+      res.status(200).json({ success: true, config: outcome.config });
+    }
+  );
+
+  router.get(
+    '/command-center/workflows',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const workflows = await cc.listWorkflowDefinitions();
+      res.status(200).json({ success: true, total: workflows.length, workflows });
+    }
+  );
+
+  router.post(
+    '/command-center/workflows',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const workflowCode = sanitizePlainText(req.body?.workflowCode, 40);
+      const name = sanitizePlainText(req.body?.name, 140);
+      const steps = Array.isArray(req.body?.steps) ? (req.body.steps as WorkflowStepDefinition[]) : [];
+      if (!workflowCode || !name || steps.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'workflowCode, name, and at least one DAG step are required.',
+        });
+        return;
+      }
+      const outcome = await cc.createWorkflowDefinition({
+        workflowCode,
+        name,
+        description: sanitizePlainText(req.body?.description, 600),
+        category: sanitizePlainText(req.body?.category, 60) || 'custom',
+        triggerType: ['manual', 'schedule', 'event', 'api'].includes(req.body?.triggerType)
+          ? req.body.triggerType
+          : 'manual',
+        steps,
+        defaultBudgetUsd:
+          typeof req.body?.defaultBudgetUsd === 'number' ? req.body.defaultBudgetUsd : 0.25,
+        createdBy: req.adminUser!.email,
+        publishImmediately: Boolean(req.body?.publishImmediately),
+      });
+      if (outcome.error || !outcome.workflow) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_workflow_created', 'ai_workflow_definitions', outcome.workflow.id, {
+        workflowCode: outcome.workflow.workflowCode,
+        stepCount: outcome.workflow.steps.length,
+        status: outcome.workflow.status,
+      });
+      res.status(201).json({ success: true, workflow: outcome.workflow });
+    }
+  );
+
+  router.post(
+    '/command-center/workflows/:code/publish',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const outcome = await cc.publishWorkflowDefinition(
+        sanitizePlainText(req.params.code, 40),
+        req.adminUser!.email
+      );
+      if (outcome.error || !outcome.workflow) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_workflow_published', 'ai_workflow_definitions', outcome.workflow.id, {
+        workflowCode: outcome.workflow.workflowCode,
+        version: outcome.workflow.version,
+      });
+      res.status(200).json({ success: true, workflow: outcome.workflow });
+    }
+  );
+
+  router.post(
+    '/command-center/workflows/:code/execute',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const workflowCode = sanitizePlainText(req.params.code, 40);
+      const outcome = await cc.executeWorkflow({
+        workflowCode,
+        tenantScope: sanitizePlainText(req.body?.tenantScope, 64) || 'ophireum_internal',
+        requestedBy: req.adminUser!.email,
+        requestedByRole: req.adminUser!.role,
+        inputJson:
+          req.body?.input && typeof req.body.input === 'object'
+            ? (req.body.input as Record<string, unknown>)
+            : { brief: sanitizePlainText(req.body?.brief, 2000) || workflowCode },
+      });
+      if (outcome.error || !outcome.run) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_workflow_executed', 'ai_workflow_runs', outcome.run.id, {
+        workflowCode: outcome.run.workflowCode,
+        status: outcome.run.status,
+        pendingApprovalStepId: outcome.run.pendingApprovalStepId,
+      });
+      res.status(201).json({ success: true, run: outcome.run });
+    }
+  );
+
+  router.get(
+    '/command-center/runs',
+    authService.requirePermission('ai.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const limit = Number(req.query.limit || 50);
+      const runs = await cc.listWorkflowRuns(Number.isFinite(limit) ? limit : 50);
+      res.status(200).json({ success: true, total: runs.length, runs });
+    }
+  );
+
+  router.get(
+    '/command-center/runs/:runId',
+    authService.requirePermission('ai.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const run = await cc.getWorkflowRun(sanitizePlainText(req.params.runId, 80));
+      if (!run) {
+        res.status(404).json({ success: false, error: 'Workflow run not found.' });
+        return;
+      }
+      res.status(200).json({ success: true, run });
+    }
+  );
+
+  router.post(
+    '/command-center/runs/:runId/approve',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const decision = sanitizePlainText(req.body?.decision, 20);
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ success: false, error: 'decision must be "approved" or "rejected".' });
+        return;
+      }
+      const outcome = await cc.decideWorkflowApproval({
+        runId: sanitizePlainText(req.params.runId, 80),
+        decision,
+        approverEmail: req.adminUser!.email,
+        approverRole: req.adminUser!.role,
+        actionHash: sanitizePlainText(req.body?.actionHash, 128) || undefined,
+        note: sanitizePlainText(req.body?.note, 500) || undefined,
+      });
+      if (outcome.error || !outcome.run) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, `ai_workflow_run_${decision}`, 'ai_workflow_runs', outcome.run.id, {
+        workflowCode: outcome.run.workflowCode,
+        status: outcome.run.status,
+      });
+      res.status(200).json({ success: true, run: outcome.run });
+    }
+  );
+
+  router.post(
+    '/command-center/runs/:runId/cancel',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const outcome = await cc.cancelWorkflowRun({
+        runId: sanitizePlainText(req.params.runId, 80),
+        actor: req.adminUser!.email,
+        reason: sanitizePlainText(req.body?.reason, 300) || undefined,
+      });
+      if (outcome.error || !outcome.run) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_workflow_run_cancelled', 'ai_workflow_runs', outcome.run.id, {
+        reason: outcome.run.cancelReason,
+      });
+      res.status(200).json({ success: true, run: outcome.run });
+    }
+  );
+
+  router.get(
+    '/command-center/schedules',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const schedules = await cc.listSchedules();
+      res.status(200).json({ success: true, total: schedules.length, schedules });
+    }
+  );
+
+  router.post(
+    '/command-center/schedules',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const name = sanitizePlainText(req.body?.name, 140);
+      const workflowCode = sanitizePlainText(req.body?.workflowCode, 40);
+      const cronExpression = sanitizePlainText(req.body?.cronExpression, 60);
+      if (!name || !workflowCode || !cronExpression) {
+        res.status(400).json({
+          success: false,
+          error: 'name, workflowCode, and 5-field cronExpression are required.',
+        });
+        return;
+      }
+      const outcome = await cc.createSchedule({
+        name,
+        workflowCode,
+        tenantScope: sanitizePlainText(req.body?.tenantScope, 64) || 'ophireum_internal',
+        cronExpression,
+        timezone: sanitizePlainText(req.body?.timezone, 64) || 'Asia/Manila',
+        maxOverlapping: typeof req.body?.maxOverlapping === 'number' ? req.body.maxOverlapping : 1,
+        inputJson: req.body?.input && typeof req.body.input === 'object' ? req.body.input : {},
+        nextRunAt: typeof req.body?.nextRunAt === 'string' ? sanitizePlainText(req.body.nextRunAt, 40) : undefined,
+        createdBy: req.adminUser!.email,
+      });
+      if (outcome.error || !outcome.schedule) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_schedule_created', 'ai_scheduled_operations', outcome.schedule.id, {
+        workflowCode: outcome.schedule.workflowCode,
+        cronExpression: outcome.schedule.cronExpression,
+      });
+      res.status(201).json({ success: true, schedule: outcome.schedule });
+    }
+  );
+
+  router.patch(
+    '/command-center/schedules/:id/status',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const status = sanitizePlainText(req.body?.status, 20);
+      if (status !== 'active' && status !== 'paused' && status !== 'cancelled') {
+        res.status(400).json({ success: false, error: 'status must be active, paused, or cancelled.' });
+        return;
+      }
+      const outcome = await cc.updateScheduleStatus(sanitizePlainText(req.params.id, 80), status);
+      if (outcome.error || !outcome.schedule) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_schedule_status_updated', 'ai_scheduled_operations', outcome.schedule.id, { status });
+      res.status(200).json({ success: true, schedule: outcome.schedule });
+    }
+  );
+
+  router.post(
+    '/command-center/schedules/trigger-due',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const outcome = await cc.triggerDueSchedules({
+        actor: req.adminUser!.email,
+        actorRole: req.adminUser!.role,
+        nowIso: typeof req.body?.nowIso === 'string' ? sanitizePlainText(req.body.nowIso, 40) : undefined,
+      });
+      await audit(req, 'ai_schedules_triggered_due', 'ai_scheduled_operations', undefined, {
+        triggeredCount: outcome.triggeredCount,
+        skippedCount: outcome.skippedCount,
+      });
+      res.status(200).json({ success: true, ...outcome });
+    }
+  );
+
+  router.get(
+    '/command-center/evaluations',
+    authService.requirePermission('ai.read'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const agentCode = sanitizePlainText(req.query.agentCode, 16) || undefined;
+      const evaluations = await cc.listEvaluations(agentCode);
+      res.status(200).json({ success: true, total: evaluations.length, evaluations });
+    }
+  );
+
+  router.post(
+    '/command-center/evaluations/run',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const agentCode = sanitizePlainText(req.body?.agentCode, 16);
+      if (!agentCode) {
+        res.status(400).json({ success: false, error: 'agentCode is required.' });
+        return;
+      }
+      const outcome = await cc.runAgentEvaluation({
+        agentCode,
+        datasetName: sanitizePlainText(req.body?.datasetName, 80) || undefined,
+        executedBy: req.adminUser!.email,
+        actorRole: req.adminUser!.role,
+      });
+      if (outcome.error || !outcome.evaluation) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_agent_evaluation_executed', 'ai_agent_evaluations', outcome.evaluation.id, {
+        agentCode: outcome.evaluation.agentCode,
+        overallStatus: outcome.evaluation.overallStatus,
+      });
+      res.status(201).json({ success: true, evaluation: outcome.evaluation });
+    }
+  );
+
+  router.get(
+    '/command-center/workspaces',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const workspaces = await cc.listClientWorkspaces();
+      res.status(200).json({
+        success: true,
+        featureFlagEnabled: cc.isClientAiWorkspacesEnabled(),
+        total: workspaces.length,
+        workspaces,
+      });
+    }
+  );
+
+  router.post(
+    '/command-center/workspaces',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const tenantScope = sanitizePlainText(req.body?.tenantScope, 64);
+      const organizationName = sanitizePlainText(req.body?.organizationName, 140);
+      if (!tenantScope || !organizationName) {
+        res.status(400).json({ success: false, error: 'tenantScope and organizationName are required.' });
+        return;
+      }
+      const outcome = await cc.createClientWorkspace({
+        tenantScope,
+        organizationName,
+        allowedAgentCodes: Array.isArray(req.body?.allowedAgentCodes) ? req.body.allowedAgentCodes : undefined,
+        monthlyBudgetUsd: typeof req.body?.monthlyBudgetUsd === 'number' ? req.body.monthlyBudgetUsd : undefined,
+        maxRequestsPerDay: typeof req.body?.maxRequestsPerDay === 'number' ? req.body.maxRequestsPerDay : undefined,
+        assignedOwner: sanitizePlainText(req.body?.assignedOwner, 120),
+        createdBy: req.adminUser!.email,
+      });
+      if (outcome.error || !outcome.workspace) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_client_workspace_created', 'ai_client_workspaces', outcome.workspace.id, {
+        tenantScope: outcome.workspace.tenantScope,
+      });
+      res.status(201).json({ success: true, workspace: outcome.workspace });
+    }
+  );
+
+  router.get(
+    '/command-center/integrations',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const matrix = await cc.getIntegrationHealthMatrix();
+      res.status(200).json({ success: true, ...matrix });
+    }
+  );
+
+  router.get(
+    '/command-center/incidents',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const incidents = await cc.listIncidents();
+      res.status(200).json({ success: true, total: incidents.length, incidents });
+    }
+  );
+
+  router.post(
+    '/command-center/incidents',
+    authService.requirePermission('ai.execute'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const severity = sanitizePlainText(req.body?.severity, 4);
+      const title = sanitizePlainText(req.body?.title, 160);
+      const description = sanitizePlainText(req.body?.description, 1500);
+      if (!['P0', 'P1', 'P2', 'P3'].includes(severity) || !title || !description) {
+        res.status(400).json({
+          success: false,
+          error: 'severity (P0-P3), title, and description are required.',
+        });
+        return;
+      }
+      const incident = await cc.createIncident({
+        severity: severity as 'P0' | 'P1' | 'P2' | 'P3',
+        category: sanitizePlainText(req.body?.category, 60) || 'ai_governance',
+        title,
+        description,
+        affectedAgentCode: sanitizePlainText(req.body?.affectedAgentCode, 16) || undefined,
+        activateKillSwitch: Boolean(req.body?.activateKillSwitch),
+        createdBy: req.adminUser!.email,
+      });
+      await audit(req, 'ai_command_incident_created', 'ai_command_incidents', incident.id, {
+        incidentCode: incident.incidentCode,
+        severity: incident.severity,
+        killSwitchActivated: incident.killSwitchActivated,
+      });
+      res.status(201).json({ success: true, incident });
+    }
+  );
+
+  router.patch(
+    '/command-center/incidents/:id',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const status = sanitizePlainText(req.body?.status, 24);
+      if (!['open', 'investigating', 'mitigated', 'resolved'].includes(status)) {
+        res.status(400).json({ success: false, error: 'Invalid incident status.' });
+        return;
+      }
+      const outcome = await cc.updateIncident({
+        incidentId: sanitizePlainText(req.params.id, 80),
+        status: status as 'open' | 'investigating' | 'mitigated' | 'resolved',
+        resolutionNote: sanitizePlainText(req.body?.resolutionNote, 800) || undefined,
+        actor: req.adminUser!.email,
+      });
+      if (outcome.error || !outcome.incident) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_command_incident_updated', 'ai_command_incidents', outcome.incident.id, { status });
+      res.status(200).json({ success: true, incident: outcome.incident });
+    }
+  );
+
+  // Express error guard for StudioPersistenceUnavailableError
+  router.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
+    if (err instanceof StudioPersistenceUnavailableError) {
+      res.status(err.statusCode).json({ success: false, code: err.code, error: err.message });
+      return;
+    }
+    next(err);
+  });
 
   return router;
 }

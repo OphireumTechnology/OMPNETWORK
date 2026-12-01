@@ -77,6 +77,7 @@ import { InnovationRepository } from './innovation/innovationRepository';
 import { InnovationAgentService } from './innovation/innovationAgents';
 import { createInnovationRouter } from './innovation/innovationRoutes';
 import { EnterpriseCrmService } from './services/crmService';
+import { AiWorkforceCommandCenterService } from './ai/commandCenterService';
 
 export interface AppDependencies {
   db?: DatabaseRepository;
@@ -95,7 +96,7 @@ const APP_STARTED_AT = Date.now();
 const APP_VERSION = process.env.APP_VERSION || process.env.npm_package_version || '1.0.0-rc.2';
 const BUILD_COMMIT_SHA = (process.env.GITHUB_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || 'local-dev').slice(0, 12);
 const BUILD_TIMESTAMP = process.env.BUILD_TIMESTAMP || new Date(APP_STARTED_AT).toISOString();
-const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011'] as const;
+const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012'] as const;
 
 const CATALOG_SUMMARY_FOR_AI = CATALOG_CATEGORIES.filter((c) => c.id !== 'all')
   .map((cat) => {
@@ -239,6 +240,7 @@ export function createApp(deps: AppDependencies = {}): {
   innovationAgentService: InnovationAgentService;
   aiGovernance: AiProviderGovernanceService;
   crmService: EnterpriseCrmService;
+  commandCenterService: AiWorkforceCommandCenterService;
   attachLiveVoice: (httpServer: HttpServer) => { close: () => Promise<void> };
   runtimeLifecycle: RuntimeLifecycleState;
   circuitBreakers: CircuitBreakerRegistry;
@@ -490,7 +492,10 @@ export function createApp(deps: AppDependencies = {}): {
                 : path.resolve(process.cwd(), '.portal-data'),
           }));
 
-  const knowledgeService = new CentralKnowledgeService(ai);
+  const knowledgeService = new CentralKnowledgeService({
+    aiClient: ai,
+    aiGovernance,
+  });
   const workforceService = new EnterpriseAiWorkforceService(knowledgeService, ai, {
     portalRepo,
     db,
@@ -686,7 +691,7 @@ export function createApp(deps: AppDependencies = {}): {
           missingMigrations: missing,
           status:
             missing.length === 0
-              ? 'compatible_migrations_000_to_011'
+              ? 'compatible_migrations_000_to_012'
               : `incomplete_missing_migrations_${missing.join('_')}`,
         };
       } catch {
@@ -752,9 +757,9 @@ export function createApp(deps: AppDependencies = {}): {
         const latest = appliedMigrations[appliedMigrations.length - 1];
         if (migrationsComplete) {
           migrationCompatibilityStatus =
-            latest && latest > '011'
-              ? `compatible_migrations_000_to_011_plus_${latest}`
-              : 'compatible_migrations_000_to_011';
+            latest && latest > '012'
+              ? `compatible_migrations_000_to_012_plus_${latest}`
+              : 'compatible_migrations_000_to_012';
         } else {
           migrationCompatibilityStatus = `incomplete_missing_migrations_${missingMigrations.join('_')}`;
         }
@@ -2318,6 +2323,26 @@ Tone & Voice Rules:
       return;
     }
 
+    const transcribeReservation = await aiGovernance.reserveExecutionDurable({
+      agentCode: 'A01',
+      tenantKey: 'public_voice_transcribe',
+      estimatedTokens: 512,
+      estimatedCostUsd: 0.0004,
+    });
+    if (!transcribeReservation.allowed) {
+      const httpStatus =
+        transcribeReservation.code === 'AI_EMERGENCY_SUSPENDED' ||
+        transcribeReservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+          ? 503
+          : 429;
+      res.status(httpStatus).json({
+        transcript: '',
+        code: transcribeReservation.code,
+        error: transcribeReservation.reason || 'Voice transcription blocked by AI governance.',
+      });
+      return;
+    }
+
     try {
       const response = await ai.models.generateContent({
         model: SUPPORTED_GEMINI_MODELS.transcription,
@@ -2333,8 +2358,14 @@ Tone & Voice Rules:
           },
         ],
       });
-      res.json({ transcript: response.text ? response.text.trim() : '' });
+      const transcript = response.text ? response.text.trim() : '';
+      await transcribeReservation.reconcile({
+        actualCostUsd: 0.0004,
+        actualTokens: Math.max(64, Math.ceil(transcript.length / 4) + 128),
+      });
+      res.json({ transcript });
     } catch (error: any) {
+      await transcribeReservation.release('voice_transcription_failed');
       logStructured('error', 'voice_transcription_failed', {
         correlationId: req.correlationId,
         error: error?.message,
@@ -2346,7 +2377,8 @@ Tone & Voice Rules:
   // Text-to-Speech via Gemini TTS (returns 503 honestly if GEMINI_API_KEY is unconfigured)
   app.post('/api/voice/speak', async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
-    if (!aiLimiter.check(clientIp)) {
+    const ttsRateCheck = await aiLimiter.checkDistributed(clientIp);
+    if (!ttsRateCheck.allowed) {
       res.status(429).json({ error: 'Rate limit exceeded for voice synthesis.' });
       return;
     }
@@ -2361,6 +2393,27 @@ Tone & Voice Rules:
       });
       return;
     }
+
+    const estimatedTokens = Math.max(64, Math.ceil(text.length / 3));
+    const speakReservation = await aiGovernance.reserveExecutionDurable({
+      agentCode: 'A01',
+      tenantKey: 'public_voice_tts',
+      estimatedTokens,
+      estimatedCostUsd: 0.0004,
+    });
+    if (!speakReservation.allowed) {
+      const httpStatus =
+        speakReservation.code === 'AI_EMERGENCY_SUSPENDED' ||
+        speakReservation.code === 'AI_GOVERNANCE_UNAVAILABLE'
+          ? 503
+          : 429;
+      res.status(httpStatus).json({
+        code: speakReservation.code,
+        error: speakReservation.reason || 'Voice synthesis blocked by AI governance.',
+      });
+      return;
+    }
+
     try {
       const response: any = await ai.models.generateContent({
         model: SUPPORTED_GEMINI_MODELS.tts,
@@ -2374,6 +2427,7 @@ Tone & Voice Rules:
       });
       const inlineAudio = response?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
       if (!inlineAudio?.data) {
+        await speakReservation.release('empty_tts_payload');
         res.status(502).json({ error: 'Speech synthesis provider returned empty audio payload.' });
         return;
       }
@@ -2386,12 +2440,17 @@ Tone & Voice Rules:
         finalBase64 = wavBytes.toString('base64');
         finalMime = 'audio/wav';
       }
+      await speakReservation.reconcile({
+        actualCostUsd: 0.0004,
+        actualTokens: estimatedTokens,
+      });
       res.json({
         success: true,
         mimeType: finalMime,
         audioBase64: finalBase64,
       });
     } catch (error: any) {
+      await speakReservation.release('voice_tts_failed');
       logStructured('error', 'voice_tts_failed', {
         correlationId: req.correlationId,
         error: error?.message,
@@ -2439,18 +2498,36 @@ Tone & Voice Rules:
   // -----------------------------------------------------------------------
   // 6B. CLIENT PORTAL, ADMIN COMMAND CENTER, AI WORKFORCE & LEGAL ROUTERS
   // -----------------------------------------------------------------------
+  const crmService = new EnterpriseCrmService({
+    pgPool: sharedPgPool || undefined,
+  });
+
+  const studioService = new MultimediaStudioService(sharedPgPool, ai, aiGovernance);
+
+  const commandCenterService = new AiWorkforceCommandCenterService({
+    postgresPool: sharedPgPool,
+    db,
+    workforceService,
+    innovationAgentService,
+    knowledgeService,
+    aiGovernance,
+    crmService,
+    studioService,
+    emailService,
+    calendarService,
+    geminiConfigured: Boolean(ai),
+    commitSha: BUILD_COMMIT_SHA,
+  });
+
   app.use(
     '/api/portal',
     createPortalRouter({
       repo: portalRepo,
       signingSecret: deps.sessionSecret,
       emailService,
+      commandCenterService,
     })
   );
-
-  const crmService = new EnterpriseCrmService({
-    pgPool: sharedPgPool || undefined,
-  });
 
   app.use(
     '/api/admin',
@@ -2467,8 +2544,6 @@ Tone & Voice Rules:
     })
   );
 
-  const studioService = new MultimediaStudioService(sharedPgPool, ai);
-
   app.use(
     '/api/ai',
     createAiRouter({
@@ -2479,6 +2554,7 @@ Tone & Voice Rules:
       aiClient: ai,
       aiGovernance,
       studioService,
+      commandCenterService,
     })
   );
 
@@ -2609,9 +2685,10 @@ Tone & Voice Rules:
       err instanceof NotFoundError ||
       err instanceof ConversationConcurrencyError ||
       err instanceof ConversationForbiddenError ||
-      err instanceof ConversationExpiredError
+      err instanceof ConversationExpiredError ||
+      (err && typeof err === 'object' && (err.code === 'CRM_DATABASE_UNAVAILABLE' || err.code === 'STUDIO_DATABASE_UNAVAILABLE'))
     ) {
-      res.status(err.statusCode).json({
+      res.status(err.statusCode || 503).json({
         success: false,
         code: err.code,
         correlationId: req.correlationId,
@@ -2680,6 +2757,7 @@ Tone & Voice Rules:
     innovationAgentService,
     aiGovernance,
     crmService,
+    commandCenterService,
     attachLiveVoice,
     runtimeLifecycle,
     circuitBreakers,

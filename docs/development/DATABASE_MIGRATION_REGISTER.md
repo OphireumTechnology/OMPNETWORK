@@ -1,10 +1,10 @@
-# OPHIREUM NETWORK (`OMPNETWORK`) — Database Migration Register (000–011)
+# OPHIREUM NETWORK (`OMPNETWORK`) — Database Migration Register (000–012)
 
-**Schema Policy**: Strictly append-only, idempotent SQL migrations. Historical migrations `000`–`010` are never rewritten; Master Development 19.0 Enterprise CRM 10-stage pipeline, append-only CRM activity ledger, and durable AI orchestration lease additions live cleanly in Migration `011`.
+**Schema Policy**: Strictly append-only, idempotent SQL migrations. Historical migrations `000`–`011` are never rewritten; Master Development 19.0 Enterprise CRM 10-stage pipeline & AI orchestration leases live in Migration `011`, and Master Commissioning 21.0 / Autonomous AI Workforce Command Center 22.0 tables live cleanly in additive Migration `012`.
 
 ## Clean-Room & Upgrade Execution Order
 
-Execute migrations sequentially via `npm run db:migrate` (`scripts/run-migrations.mjs`, advisory lock `7567003`, SHA-256 checksum verification) against PostgreSQL 16+ or PostgreSQL 18 (Railway PostgreSQL or Supabase PostgreSQL):
+Execute migrations sequentially via `npm run db:migrate` (`scripts/run-migrations.mjs`, advisory lock `7567003`, SHA-256 checksum verification) against PostgreSQL 16+ or PostgreSQL 18 (native Railway PostgreSQL 18.7 primary):
 
 1. `supabase/migrations/000_baseline_core_schema.sql` — Idempotent clean-room baseline tables (`client_profiles`, `ai_conversation_sessions`, `project_requirements`, `project_briefs`, `consultation_appointments`, `notification_records`, `consent_records`, `audit_logs`); zero `USING (true)`.
 2. `supabase/migrations/001_phase1_security_and_persistence.sql` — Phase 1 stabilization (`solution_requests`, `admin_users`, appointment slot locking, `email_outbox`).
@@ -26,9 +26,18 @@ Execute migrations sequentially via `npm run db:migrate` (`scripts/run-migration
     - `public.crm_lead_activities` (append-only CRM activity & transition audit ledger protected by `SECURITY DEFINER` `SET search_path = public, pg_temp` trigger `trg_prevent_crm_activity_update` blocking `UPDATE`/`DELETE`).
     - `public.ai_workforce_job_leases` (priority, idempotency deduplication key, dependency tracking, worker heartbeat, lease expiry, cancellation & DLQ replay metadata).
     - Strict RLS enabled on all 3 tables (`service_role` policy only, zero `USING (true)` or `WITH CHECK (true)` policies).
+13. `supabase/migrations/012_ai_workforce_command_center.sql` — Master Commissioning 21.0 & Autonomous AI Workforce Command Center 22.0:
+    - `public.ai_agent_config_versions` (immutable versioned agent directives, model allow-lists, token caps, HITL flags, and rollback history protected by `SECURITY DEFINER` `SET search_path = public, pg_temp` append-only trigger).
+    - `public.ai_workflow_definitions` (versioned visual DAG definitions with step edges, conditional branches, retry policies, and approval gates).
+    - `public.ai_workflow_runs` & `public.ai_workflow_step_runs` (durable multi-agent DAG execution traces, `WAITING_FOR_APPROVAL` pauses, SHA-256 `action_hash` verification, maker-checker self-approval enforcement, cancellation, and restart recovery).
+    - `public.ai_scheduled_operations` & `public.ai_schedule_run_history` (durable timezone-aware scheduler with PostgreSQL advisory lock `7567012` single-leader execution).
+    - `public.ai_agent_evaluations` (formal agent schema, safety, grounding, and HITL regression scorecards).
+    - `public.ai_client_workspaces` (feature-flag-gated, tenant-isolated Client AI Workspace policies and token/budget caps).
+    - `public.ai_command_incidents` (containment ledger linked to global AI kill-switch toggles and incident resolution trails).
+    - Strict RLS enabled on all 9 tables (`current_setting('request.jwt.claim.role', true) = 'service_role'` only; zero `USING (true)` or `WITH CHECK (true)` policies).
 
 ## Verification Status
-- **Real PostgreSQL 16 (PGlite) Migration Chain `000`–`011`, Idempotency (`004`–`011`), RLS, `SECURITY DEFINER`, Maker-Checker DB Constraint, Durable AI Governance, Append-Only CRM Activity Ledger & Logical DR Restore Drill**: `COMPLETE_VERIFIED` (`tests/postgres-migrations.test.ts`, `tests/native-postgres-integration.test.ts`, `tests/master-recovery-17.test.ts`, `tests/master-development-19.test.ts`).
-- **Complete Runtime Migration Detection (`/api/version` & `/api/ready`)**: Verifies all 12 required versions (`000`–`011`) and reports `incomplete_missing_migrations_*` if any version (including `008`, `009`, `010`, `011`) is absent.
+- **Real PostgreSQL 16 (PGlite) Migration Chain `000`–`012`, Idempotency (`004`–`012`), RLS, `SECURITY DEFINER`, Maker-Checker DB Constraint, Durable AI Governance, Append-Only CRM Activity Ledger, Command Center 22.0 Tables & Logical DR Restore Drill**: `COMPLETE_VERIFIED` (`tests/postgres-migrations.test.ts`, `tests/native-postgres-integration.test.ts`, `tests/master-recovery-17.test.ts`, `tests/master-development-19.test.ts`, `tests/master-commissioning-21-22.test.ts`).
+- **Complete Runtime Migration Detection (`/api/version` & `/api/ready`)**: Verifies all 13 required versions (`000`–`012`) and reports `compatible_migrations_000_to_012` when complete or `incomplete_missing_migrations_*` if any version is absent.
 - **CI Live TCP PostgreSQL 16 + PostgreSQL 18 Matrix**: Configured in `.github/workflows/ci.yml` and `.github/workflows/deploy-pages.yml` (`pgvector/pgvector:pg16` + `postgres:18`); awaiting remote GitHub Actions execution.
-- **Live Staging / Production Database Apply**: `BLOCKED_EXTERNAL_DEPENDENCY` / `OWNER_APPROVAL_REQUIRED` (requires live Railway PostgreSQL access and explicit Founder & CEO release sign-off).
+- **Live Staging / Production Database Apply**: `BLOCKED_EXTERNAL_DEPENDENCY` / `OWNER_APPROVAL_REQUIRED` (requires live Railway PostgreSQL 18.7 access and explicit Founder & CEO release sign-off).

@@ -14,6 +14,7 @@ import { PaymentGatewayRegistry } from './payments/paymentAdapters';
 import { recordPaymentReconciliationException } from './payments/financialGovernance';
 import { TransactionalEmailService } from '../services/emailService';
 import { logStructured } from '../logger';
+import type { AiWorkforceCommandCenterService } from '../ai/commandCenterService';
 
 export interface PortalAuthenticatedRequest extends Request {
   portalUser?: PortalUserRecord;
@@ -170,6 +171,7 @@ export function createPortalRouter(options: {
   paymentRegistry?: PaymentGatewayRegistry;
   signingSecret?: string;
   emailService?: TransactionalEmailService;
+  commandCenterService?: AiWorkforceCommandCenterService;
 }): Router {
   const router = Router();
   const repo = options.repo;
@@ -2307,6 +2309,49 @@ export function createPortalRouter(options: {
     }
     const exportBundle = await repo.exportUserPersonalData(req.portalUser!.id);
     res.status(200).json({ success: true, exportBundle });
+  });
+
+  // ---- Feature-Flag Gated, Tenant-Isolated Client AI Workspaces (Phase 22.17) ----
+  const derivePortalTenantScope = (user: PortalUserRecord): string =>
+    `client_${user.id.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`;
+
+  router.get('/ai-workspace', async (req: PortalAuthenticatedRequest, res: Response) => {
+    const cc = options.commandCenterService;
+    if (!cc || !cc.isClientAiWorkspacesEnabled()) {
+      res.status(403).json({
+        success: false,
+        code: 'CLIENT_AI_WORKSPACES_DISABLED',
+        error: 'Client AI Workspaces are currently disabled by platform feature flag (CLIENT_AI_WORKSPACES_ENABLED=false).',
+      });
+      return;
+    }
+    const callerScope = derivePortalTenantScope(req.portalUser!);
+    const outcome = await cc.getWorkspaceForTenant(callerScope, callerScope);
+    if (outcome.error || !outcome.workspace) {
+      res.status(outcome.statusCode || 404).json({ success: false, error: outcome.error });
+      return;
+    }
+    res.status(200).json({ success: true, workspace: outcome.workspace });
+  });
+
+  router.get('/ai-workspace/:tenantScope', async (req: PortalAuthenticatedRequest, res: Response) => {
+    const cc = options.commandCenterService;
+    if (!cc || !cc.isClientAiWorkspacesEnabled()) {
+      res.status(403).json({
+        success: false,
+        code: 'CLIENT_AI_WORKSPACES_DISABLED',
+        error: 'Client AI Workspaces are currently disabled by platform feature flag.',
+      });
+      return;
+    }
+    const callerScope = derivePortalTenantScope(req.portalUser!);
+    const requestedScope = sanitizeText(req.params.tenantScope, 64);
+    const outcome = await cc.getWorkspaceForTenant(requestedScope, callerScope);
+    if (outcome.error || !outcome.workspace) {
+      res.status(outcome.statusCode || 403).json({ success: false, error: outcome.error });
+      return;
+    }
+    res.status(200).json({ success: true, workspace: outcome.workspace });
   });
 
   return router;

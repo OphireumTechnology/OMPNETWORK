@@ -24,9 +24,11 @@ import { COMPANY_CONFIG } from '../data/companyConfig';
 import { apiUrl } from '../lib/apiClient';
 import { navigateToAppPath } from '../portal/PortalRouter';
 import { AdminInnovationWorkspace } from './AdminInnovationWorkspace';
+import { WorkforceCommandCenter } from './WorkforceCommandCenter';
 
 type AdminTab =
   | 'analytics'
+  | 'command_center'
   | 'inquiries'
   | 'commerce'
   | 'clients'
@@ -819,6 +821,7 @@ export const AdminConsoleApp: React.FC = () => {
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'analytics', label: 'Executive BI', icon: BarChart3 },
+    { id: 'command_center', label: 'AI Command Center (43)', icon: Bot },
     { id: 'inquiries', label: 'Inquiries & Bookings', icon: Send },
     { id: 'commerce', label: 'Orders & Finance', icon: CreditCard },
     { id: 'clients', label: 'Clients, Projects & Support', icon: Users },
@@ -2056,6 +2059,13 @@ export const AdminConsoleApp: React.FC = () => {
               )}
             </div>
           </div>
+        )}
+        {activeTab === 'command_center' && (
+          <WorkforceCommandCenter
+            adminFetch={adminFetch}
+            adminEmail={adminProfile.email}
+            onBanner={(msg) => setStatusBanner(msg)}
+          />
         )}
         {activeTab === 'innovation' && (
           <AdminInnovationWorkspace
