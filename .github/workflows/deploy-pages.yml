@@ -133,6 +133,24 @@ jobs:
   playwright-e2e:
     needs: verify
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ophireum_ci
+          POSTGRES_PASSWORD: ophireum_ci_password
+          POSTGRES_DB: ophireum_browser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_PROVIDER: postgres
+      DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_browser
+      DATABASE_SSL: 'false'
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -145,6 +163,12 @@ jobs:
 
       - name: Install dependencies cleanly
         run: npm ci --include=optional --no-audit --no-fund
+
+      - name: Apply and verify all browser database migrations
+        run: |
+          npm run db:migrate:dry-run
+          npm run db:migrate
+          npm run db:migrate
 
       - name: Install Playwright system dependencies (bounded transient network retry)
         shell: bash
