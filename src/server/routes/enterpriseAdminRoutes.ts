@@ -13,7 +13,7 @@
  */
 
 import crypto from 'crypto';
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { AdminAuthService, AuthenticatedAdminRequest, ROLE_PERMISSIONS } from '../auth';
 import { AdminRole, DatabaseRepository } from '../db/types';
 import { PortalRepository } from '../portal/types';
@@ -1124,30 +1124,34 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     });
   });
 
-  router.get('/security/overview', deps.authService.requirePermission('security.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
-    const [activeSessions, accounts, auditRes, bootstrapDisabled] = await Promise.all([
-      deps.adminIdentityService.listActiveSessions(),
-      deps.adminIdentityService.listAdminAccounts(),
-      deps.db.listAuditLogs({ limit: 50, offset: 0 }),
-      deps.adminIdentityService.isBootstrapDisabled(),
-    ]);
-    const failedLogins = deps.adminIdentityService.listRecentFailedAttempts(50);
-    const lockedAccounts = accounts.filter((a) => a.lockedUntil && new Date(a.lockedUntil).getTime() > Date.now());
-    res.json({
-      success: true,
-      summary: {
-        activeSessionCount: activeSessions.length,
-        totalAdminAccounts: accounts.length,
-        mfaEnrolledCount: accounts.filter((a) => a.mfaEnabled).length,
-        lockedAccountCount: lockedAccounts.length,
-        recentFailedLoginsCount: failedLogins.length,
-        bootstrapDisabled,
-      },
-      activeSessions,
-      failedLogins,
-      lockedAccounts,
-      recentAuditLogs: auditRes.records,
-    });
+  router.get('/security/overview', deps.authService.requirePermission('security.read'), async (_req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const [activeSessions, accounts, auditRes, bootstrapDisabled] = await Promise.all([
+        deps.adminIdentityService.listActiveSessions(),
+        deps.adminIdentityService.listAdminAccounts(),
+        deps.db.listAuditLogs({ limit: 50, offset: 0 }),
+        deps.adminIdentityService.isBootstrapDisabled(),
+      ]);
+      const failedLogins = deps.adminIdentityService.listRecentFailedAttempts(50);
+      const lockedAccounts = accounts.filter((a) => a.lockedUntil && new Date(a.lockedUntil).getTime() > Date.now());
+      res.json({
+        success: true,
+        summary: {
+          activeSessionCount: activeSessions.length,
+          totalAdminAccounts: accounts.length,
+          mfaEnrolledCount: accounts.filter((a) => a.mfaEnabled).length,
+          lockedAccountCount: lockedAccounts.length,
+          recentFailedLoginsCount: failedLogins.length,
+          bootstrapDisabled,
+        },
+        activeSessions,
+        failedLogins,
+        lockedAccounts,
+        recentAuditLogs: auditRes.records,
+      });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/settings', deps.authService.requirePermission('dashboard.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
