@@ -4,6 +4,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Request, Response, NextFunction } from 'express';
 import { DatabaseRepository, AdminRole, AdminUserRecord } from './db/types';
 import { logStructured } from './logger';
+import type { AdminIdentityService } from './services/adminIdentityService';
 
 export type AdminPermission =
   | 'dashboard.read'
@@ -36,7 +37,13 @@ export type AdminPermission =
   | 'communications.write'
   | 'security.read'
   | 'audit.read'
-  | 'config.write';
+  | 'config.write'
+  | 'products.read'
+  | 'products.write'
+  | 'pricing.update'
+  | 'website.content.write'
+  | 'infrastructure.read'
+  | 'ai.emergency_stop';
 
 const ALL_PERMISSIONS: AdminPermission[] = [
   'dashboard.read',
@@ -70,6 +77,12 @@ const ALL_PERMISSIONS: AdminPermission[] = [
   'security.read',
   'audit.read',
   'config.write',
+  'products.read',
+  'products.write',
+  'pricing.update',
+  'website.content.write',
+  'infrastructure.read',
+  'ai.emergency_stop',
 ];
 
 export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> = {
@@ -81,6 +94,9 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'analytics.export',
     'customers.read',
     'customers.write',
+    'products.read',
+    'products.write',
+    'website.content.write',
     'inquiries.read',
     'inquiries.write',
     'appointments.read',
@@ -94,13 +110,17 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'ai.read',
     'ai.execute',
     'ai.approve',
+    'ai.emergency_stop',
     'communications.write',
+    'infrastructure.read',
   ]),
   finance_officer: new Set<AdminPermission>([
     'dashboard.read',
     'analytics.read',
     'analytics.export',
     'customers.read',
+    'products.read',
+    'pricing.update',
     'orders.read',
     'payments.read',
     'payments.refund',
@@ -115,6 +135,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'analytics.read',
     'customers.read',
     'customers.write',
+    'products.read',
     'inquiries.read',
     'inquiries.write',
     'appointments.read',
@@ -127,6 +148,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
   project_manager: new Set<AdminPermission>([
     'dashboard.read',
     'customers.read',
+    'products.read',
     'orders.read',
     'projects.read',
     'projects.write',
@@ -137,16 +159,19 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
   ]),
   developer: new Set<AdminPermission>([
     'dashboard.read',
+    'products.read',
     'projects.read',
     'projects.write',
     'ai.read',
     'ai.execute',
     'ai.knowledge.write',
     'security.read',
+    'infrastructure.read',
   ]),
   support_officer: new Set<AdminPermission>([
     'dashboard.read',
     'customers.read',
+    'products.read',
     'orders.read',
     'appointments.read',
     'appointments.write',
@@ -161,6 +186,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'analytics.read',
     'analytics.export',
     'customers.read',
+    'products.read',
     'inquiries.read',
     'appointments.read',
     'orders.read',
@@ -169,6 +195,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'support.read',
     'ai.read',
     'security.read',
+    'infrastructure.read',
     'audit.read',
   ]),
 };
@@ -451,6 +478,7 @@ export class AdminAuthService {
   private readonly persistentRevocationStore: PersistentRevocationStore | null;
   // Encrypted per-admin TOTP secrets + replay & lockout tracking
   private readonly adminMfaEntries = new Map<string, StoredAdminMfaEntry>();
+  private identityService: AdminIdentityService | null = null;
 
   constructor(
     private readonly db: DatabaseRepository,
@@ -461,8 +489,10 @@ export class AdminAuthService {
       supabaseClient?: SupabaseClient | null;
       mfaEncryptionKey?: string;
       mfaPreviousEncryptionKeys?: string[];
+      identityService?: AdminIdentityService | null;
     }
   ) {
+    this.identityService = options?.identityService ?? null;
     this.sessionSecret =
       sessionSecret ||
       process.env.ADMIN_SESSION_SECRET ||
@@ -617,6 +647,9 @@ export class AdminAuthService {
     entry.lastUsedStep = check.matchedStep;
     entry.failedAttempts = 0;
     entry.lockedUntilMs = undefined;
+    if (this.identityService) {
+      void this.identityService.saveMfaState(normalized, plainSecret, true).catch(() => undefined);
+    }
     return true;
   }
 
@@ -772,9 +805,18 @@ export class AdminAuthService {
     }
   }
 
+  public setIdentityService(service: AdminIdentityService | null): void {
+    this.identityService = service;
+  }
+
+  public getIdentityService(): AdminIdentityService | null {
+    return this.identityService;
+  }
+
   public verifyBootstrapCredentials(email: string, password: string): boolean {
     const expectedEmail = (process.env.ADMIN_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
-    const expectedPass = (process.env.ADMIN_BOOTSTRAP_PASSWORD || '').trim();
+    // Exact password semantics: NEVER trim ADMIN_BOOTSTRAP_PASSWORD or user-provided password
+    const expectedPass = process.env.ADMIN_BOOTSTRAP_PASSWORD || '';
     if (!expectedEmail || !expectedPass || expectedPass.length < 12) {
       return false;
     }
@@ -828,8 +870,42 @@ export class AdminAuthService {
           return { authenticated: false };
         }
       }
+      if (sessionPayload.jti && this.identityService) {
+        const revokedInSessions = await this.identityService.isSessionRevoked(sessionPayload.jti).catch(() => false);
+        if (revokedInSessions) {
+          this.revokedJtis.set(sessionPayload.jti, sessionPayload.exp);
+          return { authenticated: false };
+        }
+      }
 
-      const adminRecord = await this.db.findActiveAdminByEmail(sessionPayload.email);
+      let adminRecord = await this.db.findActiveAdminByEmail(sessionPayload.email);
+      if (!adminRecord && this.identityService) {
+        adminRecord = await this.identityService.findPersistentAdminByEmail(sessionPayload.email).catch(() => null);
+      }
+
+      // Controlled bootstrap fallback when bootstrap admin has not yet been seeded into admin_users
+      const bootstrapEmail = (process.env.ADMIN_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
+      if (
+        !adminRecord &&
+        sessionPayload.sub === 'env-bootstrap-admin' &&
+        sessionPayload.role === 'super_admin' &&
+        bootstrapEmail &&
+        sessionPayload.email.toLowerCase() === bootstrapEmail
+      ) {
+        const bootstrapDisabled = this.identityService
+          ? await this.identityService.isBootstrapDisabled().catch(() => false)
+          : false;
+        if (!bootstrapDisabled) {
+          adminRecord = {
+            id: 'env-bootstrap-admin',
+            email: sessionPayload.email,
+            fullName: 'Bootstrap Super Admin',
+            role: 'super_admin',
+            isActive: true,
+          };
+        }
+      }
+
       const principalMatches =
         Boolean(adminRecord && adminRecord.isActive) &&
         adminRecord!.id === sessionPayload.sub &&
@@ -837,7 +913,11 @@ export class AdminAuthService {
         Boolean(ROLE_PERMISSIONS[adminRecord!.role]);
 
       if (principalMatches && adminRecord) {
-        const mfaEnabled = this.isAdminMfaEnabled(adminRecord.email);
+        let mfaEnabled = this.isAdminMfaEnabled(adminRecord.email);
+        if (!mfaEnabled && this.identityService) {
+          const persistedMfa = await this.identityService.getMfaState(adminRecord.email).catch(() => ({ enabled: false, secret: null }));
+          if (persistedMfa.enabled) mfaEnabled = true;
+        }
         const mfaRequired = mfaEnabled || this.isAdminMfaRequiredByPolicy();
         if (mfaRequired && !sessionPayload.mfaVerified) {
           return {

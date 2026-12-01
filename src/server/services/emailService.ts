@@ -883,4 +883,101 @@ export class TransactionalEmailService {
       correlationId: input.correlationId,
     });
   }
+
+  public async enqueueAndSendAdminInvitationEmail(input: {
+    invitationId: string;
+    recipientEmail: string;
+    fullName: string;
+    role: string;
+    invitedBy: string;
+    inviteToken: string;
+    correlationId?: string;
+  }): Promise<EmailOutboxRecord['status']> {
+    const portalUrl = (process.env.PUBLIC_SITE_URL || 'https://ophireummultimedia.com').replace(/\/$/, '');
+    const inviteUrl = `${portalUrl}/admin?invite=${encodeURIComponent(input.inviteToken)}`;
+    return this.enqueuePortalTransactionalEmail({
+      dedupeKey: `admin-invite-${input.invitationId}`,
+      entityType: 'solution_request',
+      entityReference: `INV-${input.invitationId.slice(0, 8).toUpperCase()}`,
+      recipientEmail: input.recipientEmail,
+      notificationType: 'admin_alert',
+      headerSubtitle: 'Administrator Access Invitation',
+      subject: 'You are invited to the OPHIREUM NETWORK Command Center',
+      bodyHtml: `<p>Hello ${escapeHtml(input.fullName)},</p><p>${escapeHtml(input.invitedBy)} invited you to join the <strong>OPHIREUM NETWORK Enterprise Command Center</strong> with role <strong>${escapeHtml(input.role)}</strong>.</p><p><a href="${escapeHtml(inviteUrl)}" style="display:inline-block;background:#00C2C7;color:#0A0F1A;font-weight:700;padding:10px 18px;border-radius:6px;text-decoration:none;">Activate Administrator Account</a></p><p style="color:#94A3B8;font-size:12px;">This single-use invitation link expires in 48 hours. Never forward it to anyone.</p>`,
+      textBody: `Hello ${input.fullName},\n\nYou were invited by ${input.invitedBy} to join the OPHIREUM NETWORK Command Center (role: ${input.role}).\nActivate your account: ${inviteUrl}\n\nThis single-use link expires in 48 hours.`,
+      correlationId: input.correlationId,
+    });
+  }
+
+  public async enqueueAndSendAdminPasswordResetEmail(input: {
+    recipientEmail: string;
+    resetToken: string;
+    correlationId?: string;
+  }): Promise<EmailOutboxRecord['status']> {
+    const portalUrl = (process.env.PUBLIC_SITE_URL || 'https://ophireummultimedia.com').replace(/\/$/, '');
+    const resetUrl = `${portalUrl}/admin?reset=${encodeURIComponent(input.resetToken)}`;
+    const tokenFingerprint = crypto.createHash('sha256').update(input.resetToken).digest('hex').slice(0, 12);
+    return this.enqueuePortalTransactionalEmail({
+      dedupeKey: `admin-reset-${tokenFingerprint}`,
+      entityType: 'solution_request',
+      entityReference: `ADMRST-${tokenFingerprint.toUpperCase()}`,
+      recipientEmail: input.recipientEmail,
+      notificationType: 'admin_alert',
+      headerSubtitle: 'Administrator Password Recovery',
+      subject: 'OPHIREUM Command Center — Password Recovery Request',
+      bodyHtml: `<p>A password recovery request was submitted for your OPHIREUM NETWORK administrator account.</p><p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#00C2C7;color:#0A0F1A;font-weight:700;padding:10px 18px;border-radius:6px;text-decoration:none;">Reset Administrator Password</a></p><p style="color:#94A3B8;font-size:12px;">This single-use link expires in 60 minutes. If you did not request this, contact security immediately.</p>`,
+      textBody: `Password recovery requested for your OPHIREUM NETWORK administrator account.\nReset link (expires in 60 minutes): ${resetUrl}`,
+      correlationId: input.correlationId,
+    });
+  }
+
+  public async enqueueAndSendClientAccountStatusEmail(input: {
+    userId: string;
+    recipientEmail: string;
+    status: 'approved' | 'suspended' | 'reinstated' | 'terminated';
+    reason?: string;
+    correlationId?: string;
+  }): Promise<EmailOutboxRecord['status']> {
+    const labels: Record<typeof input.status, string> = {
+      approved: 'Account Approved & Active',
+      suspended: 'Account Access Suspended',
+      reinstated: 'Account Access Reinstated',
+      terminated: 'Account Closed',
+    };
+    const stamp = Date.now().toString(36);
+    return this.enqueuePortalTransactionalEmail({
+      dedupeKey: `client-status-${input.userId}-${input.status}-${stamp}`,
+      entityType: 'solution_request',
+      entityReference: `ACC-${input.userId.slice(0, 8).toUpperCase()}`,
+      recipientEmail: input.recipientEmail,
+      notificationType: 'customer_confirmation',
+      headerSubtitle: labels[input.status],
+      subject: `OPHIREUM Client Portal — ${labels[input.status]}`,
+      bodyHtml: `<p>Your OPHIREUM MULTIMEDIA PRODUCTION Client Portal account status has been updated to <strong>${escapeHtml(labels[input.status])}</strong>.</p>${input.reason ? `<p><strong>Reference Note:</strong> ${escapeHtml(input.reason)}</p>` : ''}<p style="color:#94A3B8;font-size:12px;">Questions? Contact contact@ophireummultimedia.com.</p>`,
+      textBody: `Your OPHIREUM Client Portal account status is now: ${labels[input.status]}.${input.reason ? `\nNote: ${input.reason}` : ''}`,
+      correlationId: input.correlationId,
+    });
+  }
+
+  public async enqueueAndSendCorporateReplyEmail(input: {
+    threadCode: string;
+    recipientEmail: string;
+    subject: string;
+    bodyText: string;
+    correlationId?: string;
+  }): Promise<EmailOutboxRecord['status']> {
+    const hash = crypto.createHash('sha256').update(`${input.threadCode}|${input.bodyText.slice(0, 200)}|${Date.now()}`).digest('hex').slice(0, 12);
+    return this.enqueuePortalTransactionalEmail({
+      dedupeKey: `corp-reply-${input.threadCode}-${hash}`,
+      entityType: 'solution_request',
+      entityReference: input.threadCode,
+      recipientEmail: input.recipientEmail,
+      notificationType: 'customer_confirmation',
+      headerSubtitle: 'Corporate Communications',
+      subject: input.subject.startsWith('Re:') ? input.subject : `Re: ${input.subject}`,
+      bodyHtml: `<p style="white-space:pre-line;">${escapeHtml(input.bodyText)}</p><hr style="border-color:#1F2937;margin:16px 0;"/><p style="color:#94A3B8;font-size:12px;">OPHIREUM MULTIMEDIA PRODUCTION · Reference ${escapeHtml(input.threadCode)} · contact@ophireummultimedia.com</p>`,
+      textBody: `${input.bodyText}\n\n--\nOPHIREUM MULTIMEDIA PRODUCTION (${input.threadCode})\ncontact@ophireummultimedia.com`,
+      correlationId: input.correlationId,
+    });
+  }
 }

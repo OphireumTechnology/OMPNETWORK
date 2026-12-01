@@ -11,6 +11,7 @@ import {
   computeConfiguredServiceTotal,
 } from '../data/serviceCatalog';
 import { CatalogCategoryId, CatalogService } from '../types';
+import { apiUrl } from '../lib/apiClient';
 import { ServiceTechIcon } from './animations/ServiceTechIcon';
 import { BlockchainNetworkCanvas } from './animations/BlockchainNetworkCanvas';
 import { ServiceCard } from './services/ServiceCard';
@@ -74,6 +75,52 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
   });
   const [detailService, setDetailService] = useState<CatalogService | null>(null);
   const [isBuilderOpen, setIsBuilderOpen] = useState(false);
+  const [liveCatalog, setLiveCatalog] = useState<CatalogService[]>(SERVICE_CATALOG);
+
+  React.useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/api/catalog'), { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.success || !Array.isArray(data.services) || data.services.length === 0) return;
+        const staticById = new Map(SERVICE_CATALOG.map((s) => [s.id, s]));
+        const hydrated: CatalogService[] = data.services.map((item: any) => {
+          const base = staticById.get(item.id);
+          const hidden = item.pricingVisible === false || item.pricing?.hidden === true;
+          return {
+            ...(base || {
+              id: item.id,
+              categoryId: (item.categoryId || 'website-digital') as CatalogCategoryId,
+              title: item.title,
+              shortDescription: item.shortDescription || '',
+              fullDescription: item.fullDescription || item.shortDescription || '',
+              iconKind: 'enterprise' as const,
+              capabilities: Array.isArray(item.capabilities) ? item.capabilities : [],
+              includedScope: Array.isArray(item.deliverables) ? item.deliverables : [],
+              excludedScope: [],
+            }),
+            title: item.title || base?.title || item.id,
+            shortDescription: item.shortDescription || base?.shortDescription || '',
+            fullDescription: item.fullDescription || base?.fullDescription || '',
+            pricing: hidden
+              ? { model: 'custom', startingUsd: 0 }
+              : {
+                  model: (item.pricing?.model || base?.pricing?.model || 'one_time') as CatalogService['pricing']['model'],
+                  startingUsd:
+                    typeof item.pricing?.startingUsd === 'number'
+                      ? item.pricing.startingUsd
+                      : base?.pricing?.startingUsd ?? 0,
+                  ...(typeof item.pricing?.monthlyUsd === 'number' ? { monthlyUsd: item.pricing.monthlyUsd } : {}),
+                },
+          };
+        });
+        setLiveCatalog(hydrated);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     try {
@@ -93,7 +140,7 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
 
   const filteredServices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return SERVICE_CATALOG.filter((svc) => {
+    return liveCatalog.filter((svc) => {
       const matchesCategory = q ? (activeCategory === 'all' ? true : svc.categoryId === activeCategory) : activeCategory === 'all' || svc.categoryId === activeCategory;
       if (!matchesCategory) return false;
       if (!q) return true;
@@ -103,11 +150,11 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
         svc.capabilities.some((cap) => cap.toLowerCase().includes(q))
       );
     });
-  }, [activeCategory, searchQuery]);
+  }, [liveCatalog, activeCategory, searchQuery]);
 
   const selectedServices = useMemo(
-    () => SERVICE_CATALOG.filter((s) => selectedIds.includes(s.id)),
-    [selectedIds]
+    () => liveCatalog.filter((s) => selectedIds.includes(s.id)),
+    [liveCatalog, selectedIds]
   );
 
   const toggleSelectService = (service: CatalogService) => {

@@ -496,7 +496,7 @@ test('Phase 22: Migration 012 + Autonomous AI Workforce Command Center 22.0 full
       assert.equal(verRes.status, 200);
       const verBody = (await verRes.json()) as any;
       assert.equal(verBody.migrationsComplete, true);
-      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_012');
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_013');
 
       // 2. Unauthenticated Command Center access rejected (401)
       const unauth = await fetch(`${srv.baseUrl}/api/ai/command-center/overview`);
@@ -958,7 +958,7 @@ test('Master Recovery 22.1 Repair 04: Migration 012 upgrade path from 000-011 on
     .readdirSync(migrationsDir)
     .filter((f) => /^\d{3}_.+\.sql$/.test(f))
     .sort();
-  const pre012Files = allFiles.filter((f) => !f.startsWith('012_'));
+  const pre012Files = allFiles.filter((f) => f < '012_');
   const file012 = allFiles.find((f) => f.startsWith('012_'));
   assert.ok(file012, 'Migration 012 SQL file must exist');
   assert.equal(pre012Files.length, 12, 'Migrations 000 through 011 (12 files) must remain intact');
@@ -980,9 +980,9 @@ test('Master Recovery 22.1 Repair 04: Migration 012 upgrade path from 000-011 on
       [crypto.randomUUID()]
     );
 
-    // Step 2: Apply Migration 012 via the production migration runner as an upgrade (verifying 000..011 checksums too)
+    // Step 2: Apply Migration 012 (and any strictly additive subsequent migrations) via the production migration runner
     const upgradeRes = await applyMigrationsWithQueryable(rawQueryable);
-    assert.deepEqual(upgradeRes.applied, [file012]);
+    assert.equal(upgradeRes.applied[0], file012);
     assert.equal(upgradeRes.skipped.length, 12);
 
     // Step 3: Verify pre-existing data survived intact

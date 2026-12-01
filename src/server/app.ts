@@ -85,6 +85,13 @@ import { InnovationAgentService } from './innovation/innovationAgents';
 import { createInnovationRouter } from './innovation/innovationRoutes';
 import { EnterpriseCrmService } from './services/crmService';
 import { AiWorkforceCommandCenterService } from './ai/commandCenterService';
+import { AdminIdentityService } from './services/adminIdentityService';
+import { CatalogPimService } from './services/catalogPimService';
+import { CmsService } from './services/cmsService';
+import { CommunicationsInboxService } from './services/communicationsService';
+import { EnterpriseOpsService } from './services/enterpriseOpsService';
+import { createEnterpriseAdminRouter } from './routes/enterpriseAdminRoutes';
+import { verifyTotpCode } from './auth';
 
 export interface AppDependencies {
   db?: DatabaseRepository;
@@ -105,7 +112,7 @@ const APP_STARTED_AT = Date.now();
 const APP_VERSION = process.env.APP_VERSION || process.env.npm_package_version || '1.0.0-rc.2';
 const BUILD_COMMIT_SHA = (process.env.GITHUB_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || 'local-dev').slice(0, 12);
 const BUILD_TIMESTAMP = process.env.BUILD_TIMESTAMP || new Date(APP_STARTED_AT).toISOString();
-const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012'] as const;
+const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013'] as const;
 
 const CATALOG_SUMMARY_FOR_AI = CATALOG_CATEGORIES.filter((c) => c.id !== 'all')
   .map((cat) => {
@@ -294,7 +301,15 @@ export function createApp(deps: AppDependencies = {}): {
     deps.emailTransport || new ResendEmailTransport()
   );
   const calendarService = deps.calendarService || new GoogleCalendarService();
-  const authService = new AdminAuthService(db, deps.sessionSecret);
+  const adminIdentityService = new AdminIdentityService({
+    pgPool: sharedPgPool,
+    encryptionSecret: deps.sessionSecret || process.env.ADMIN_SESSION_SECRET || 'ophireum-dev-identity-secret',
+  });
+  const catalogPimService = new CatalogPimService({ pgPool: sharedPgPool });
+  const cmsService = new CmsService({ pgPool: sharedPgPool });
+  const communicationsService = new CommunicationsInboxService({ pgPool: sharedPgPool });
+  const enterpriseOpsService = new EnterpriseOpsService({ pgPool: sharedPgPool });
+  const authService = new AdminAuthService(db, deps.sessionSecret, { identityService: adminIdentityService });
 
   const geminiKey = process.env.GEMINI_API_KEY || '';
   const isRealGemini = Boolean(geminiKey && !geminiKey.includes('MY_GEMINI_API_KEY') && geminiKey.length > 10);
@@ -392,7 +407,7 @@ export function createApp(deps: AppDependencies = {}): {
       } else {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
           'Content-Type, Authorization, Idempotency-Key, X-Request-Id, X-Requested-With, X-Session-Token'
@@ -700,7 +715,7 @@ export function createApp(deps: AppDependencies = {}): {
           missingMigrations: missing,
           status:
             missing.length === 0
-              ? 'compatible_migrations_000_to_012'
+              ? 'compatible_migrations_000_to_013'
               : `incomplete_missing_migrations_${missing.join('_')}`,
         };
       } catch {
@@ -766,9 +781,9 @@ export function createApp(deps: AppDependencies = {}): {
         const latest = appliedMigrations[appliedMigrations.length - 1];
         if (migrationsComplete) {
           migrationCompatibilityStatus =
-            latest && latest > '012'
-              ? `compatible_migrations_000_to_012_plus_${latest}`
-              : 'compatible_migrations_000_to_012';
+            latest && latest > '013'
+              ? `compatible_migrations_000_to_013_plus_${latest}`
+              : 'compatible_migrations_000_to_013';
         } else {
           migrationCompatibilityStatus = `incomplete_missing_migrations_${missingMigrations.join('_')}`;
         }
@@ -806,11 +821,15 @@ export function createApp(deps: AppDependencies = {}): {
     });
   });
 
-  app.get('/api/catalog', (_req: Request, res: Response) => {
+  app.get('/api/catalog', async (req: Request, res: Response) => {
+    const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+    const isAuthenticatedClient = Boolean(req.headers.authorization || (req.headers.cookie || '').includes('ophireum_portal_session'));
+    const catalog = await catalogPimService.getPublicCatalog({ isAuthenticatedClient, categoryId });
     res.json({
       success: true,
-      categories: CATALOG_CATEGORIES,
-      services: SERVICE_CATALOG,
+      categories: catalog.categories,
+      services: catalog.services,
+      totalServices: catalog.totalServices,
       divisionRanges: CATALOG_DIVISION_PRICE_RANGES,
       notices: {
         commercialPricing: COMMERCIAL_PRICING_NOTICE,
@@ -821,8 +840,13 @@ export function createApp(deps: AppDependencies = {}): {
     });
   });
 
+  app.get('/api/cms/published', async (_req: Request, res: Response) => {
+    const entries = await cmsService.getPublishedContent();
+    res.json({ success: true, entries });
+  });
+
   // -----------------------------------------------------------------------
-  // 3. ADMIN AUTHENTICATION & AUTHORIZED GOVERNANCE ENDPOINTS (BLOCK 2)
+  // 3. ADMIN AUTHENTICATION & AUTHORIZED GOVERNANCE ENDPOINTS (BLOCK 2 + PHASE 23.0)
   // -----------------------------------------------------------------------
   app.post('/api/admin/auth/login', async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
@@ -836,6 +860,7 @@ export function createApp(deps: AppDependencies = {}): {
     }
 
     const email = sanitizePlainText(req.body?.email, 180).toLowerCase();
+    // Exact password semantics: NEVER trim user-supplied password
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!email || !password) {
@@ -846,21 +871,34 @@ export function createApp(deps: AppDependencies = {}): {
       return;
     }
 
-    if (!authService.isBootstrapLoginConfigured()) {
-      res.status(503).json({
+    // 1. Try persistent database administrator account first
+    let adminRecord: { id: string; email: string; fullName: string; role: any; isActive: boolean };
+    let persistedMfa: { enabled: boolean; secret: string | null } = { enabled: false, secret: null };
+    const persistentResult = await adminIdentityService.authenticatePersistentAdmin(email, password, clientIp);
+
+    if (persistentResult.status === 'locked') {
+      res.status(429).json({
         success: false,
-        code: 'AUTH_NOT_CONFIGURED',
-        error:
-          'Server administrator authentication is not configured. Configure Supabase Auth or ADMIN_BOOTSTRAP_EMAIL/ADMIN_BOOTSTRAP_PASSWORD on the server.',
+        code: 'ACCOUNT_LOCKED',
+        lockedUntil: persistentResult.lockedUntil,
+        error: 'Administrator account is temporarily locked after repeated failed login attempts. Try again later.',
       });
       return;
     }
-
-    if (!authService.verifyBootstrapCredentials(email, password)) {
+    if (persistentResult.status === 'inactive') {
+      res.status(403).json({
+        success: false,
+        code: 'ADMIN_INACTIVE',
+        error: 'This administrator account has been deactivated.',
+      });
+      return;
+    }
+    if (persistentResult.status === 'invalid_password') {
       logStructured('warn', 'admin_login_failed', {
         correlationId: req.correlationId,
         email,
         ip: clientIp,
+        remainingAttempts: persistentResult.remainingAttempts,
       });
       res.status(401).json({
         success: false,
@@ -869,29 +907,79 @@ export function createApp(deps: AppDependencies = {}): {
       return;
     }
 
-    const adminRecord = (await db.findActiveAdminByEmail(email)) || {
-      id: 'env-bootstrap-admin',
-      email,
-      fullName: 'OPHIREUM Administrator',
-      role: 'super_admin' as const,
-      isActive: true,
-    };
+    if (persistentResult.status === 'authenticated') {
+      adminRecord = persistentResult.admin;
+      persistedMfa = { enabled: persistentResult.mfaEnabled, secret: persistentResult.mfaSecret };
+    } else {
+      // 2. Controlled bootstrap super-admin fallback (unless explicitly disabled after permanent super-admin setup)
+      const bootstrapDisabled = await adminIdentityService.isBootstrapDisabled();
+      const bootstrapConfigured = authService.isBootstrapLoginConfigured();
+      if (!bootstrapConfigured) {
+        const accounts = await adminIdentityService.listAdminAccounts().catch(() => []);
+        if (accounts.length === 0) {
+          res.status(503).json({
+            success: false,
+            code: 'AUTH_NOT_CONFIGURED',
+            error:
+              'Server administrator authentication is not configured. Configure persistent admin accounts or ADMIN_BOOTSTRAP_EMAIL/ADMIN_BOOTSTRAP_PASSWORD on the server.',
+          });
+          return;
+        }
+        adminIdentityService.recordFailedAttempt(email, clientIp, 'unknown_account');
+        res.status(401).json({ success: false, error: 'Invalid administrator credentials.' });
+        return;
+      }
 
-    const mfaEnabled = authService.isAdminMfaEnabled(adminRecord.email);
+      if (bootstrapDisabled || !authService.verifyBootstrapCredentials(email, password)) {
+        adminIdentityService.recordFailedAttempt(
+          email,
+          clientIp,
+          bootstrapDisabled ? 'bootstrap_disabled' : 'invalid_bootstrap_credentials'
+        );
+        logStructured('warn', 'admin_login_failed', {
+          correlationId: req.correlationId,
+          email,
+          ip: clientIp,
+        });
+        res.status(401).json({
+          success: false,
+          error: 'Invalid administrator credentials.',
+        });
+        return;
+      }
+
+      adminRecord = (await db.findActiveAdminByEmail(email)) || {
+        id: 'env-bootstrap-admin',
+        email,
+        fullName: 'OPHIREUM Administrator',
+        role: 'super_admin' as const,
+        isActive: true,
+      };
+    }
+
+    const mfaEnabled = authService.isAdminMfaEnabled(adminRecord.email) || persistedMfa.enabled;
     const totpCode = typeof req.body?.totpCode === 'string' ? req.body.totpCode.trim() : '';
     let mfaVerified = false;
     if (mfaEnabled) {
-      const mfaCheck = authService.verifyAdminMfaCode(adminRecord.email, totpCode);
-      if (!mfaCheck.ok) {
-        const isLocked = mfaCheck.reason === 'locked';
+      let mfaOk = false;
+      let mfaReason = 'invalid';
+      if (authService.isAdminMfaEnabled(adminRecord.email)) {
+        const check = authService.verifyAdminMfaCode(adminRecord.email, totpCode);
+        mfaOk = check.ok;
+        mfaReason = check.reason || 'invalid';
+      } else if (persistedMfa.secret) {
+        mfaOk = verifyTotpCode(persistedMfa.secret, totpCode);
+      }
+      if (!mfaOk) {
+        const isLocked = mfaReason === 'locked';
         res.status(isLocked ? 429 : 401).json({
           success: false,
           code: isLocked ? 'MFA_LOCKED_OUT' : 'MFA_REQUIRED',
           mfaRequired: true,
           error:
-            mfaCheck.reason === 'locked'
+            mfaReason === 'locked'
               ? 'Administrator MFA temporarily locked after repeated invalid attempts. Try again in 15 minutes.'
-              : mfaCheck.reason === 'replay'
+              : mfaReason === 'replay'
                 ? 'That authenticator code was already used. Wait for the next 30-second code or use a recovery code.'
                 : 'Valid 6-digit authenticator code or recovery code required for this administrator account.',
         });
@@ -900,13 +988,26 @@ export function createApp(deps: AppDependencies = {}): {
       mfaVerified = true;
     }
 
-    // Phase 27 Session Fixation Protection: revoke any prior admin session token before issuing fresh jti
+    // Session Fixation Protection: revoke any prior admin session token before issuing fresh jti
     const priorToken = authService.extractTokenFromRequest(req);
     if (priorToken) {
       await authService.revokeSessionTokenAsync(priorToken);
     }
 
     const token = authService.issueSessionToken(adminRecord, 3600, mfaVerified);
+    const issuedPayload = authService.verifySessionToken(token);
+    if (issuedPayload?.jti) {
+      await adminIdentityService.recordSession({
+        jti: issuedPayload.jti,
+        adminId: adminRecord.id,
+        email: adminRecord.email,
+        role: adminRecord.role,
+        ipAddress: clientIp,
+        userAgent: sanitizePlainText(String(req.headers['user-agent'] || 'Browser'), 200),
+        mfaVerified,
+        expiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+      });
+    }
     res.setHeader('Set-Cookie', buildAdminSessionCookieHeader(token, 3600));
 
     await db.writeAuditLog({
@@ -924,6 +1025,7 @@ export function createApp(deps: AppDependencies = {}): {
       token,
       expiresInSeconds: 3600,
       admin: {
+        id: adminRecord.id,
         email: adminRecord.email,
         fullName: adminRecord.fullName,
         role: adminRecord.role,
@@ -2565,6 +2667,74 @@ Tone & Voice Rules:
       signingSecret: deps.sessionSecret,
       emailService,
       commandCenterService,
+    })
+  );
+
+  // Signed Resend Inbound Corporate Email Webhook (Phase 26.0)
+  app.post('/api/webhooks/resend/inbound', async (req: Request & { rawBody?: string }, res: Response) => {
+    const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
+    if (!webhookSecret) {
+      res.status(503).json({
+        success: false,
+        error: 'RESEND_WEBHOOK_SECRET is not configured on the server.',
+      });
+      return;
+    }
+    const rawBody = req.rawBody;
+    if (typeof rawBody !== 'string' || rawBody.length === 0) {
+      res.status(400).json({ success: false, code: 'RAW_BODY_REQUIRED', error: 'Exact raw body required.' });
+      return;
+    }
+    const verification = verifyResendWebhookSignature(req.headers, rawBody, webhookSecret);
+    if (!verification.valid) {
+      res.status(401).json({ success: false, error: verification.reason || 'Invalid webhook signature.' });
+      return;
+    }
+    const data = req.body?.data || req.body || {};
+    const fromRaw = String(data.from || '');
+    const fromMatch = fromRaw.match(/^(.*?)<([^>]+)>$/);
+    const fromName = fromMatch ? fromMatch[1].replace(/["']/g, '').trim() : String(data.fromName || '');
+    const fromEmail = fromMatch ? fromMatch[2].trim() : fromRaw.trim();
+    if (!fromEmail || !fromEmail.includes('@')) {
+      res.status(400).json({ success: false, error: 'Inbound email payload missing valid sender email.' });
+      return;
+    }
+    const ingested = await communicationsService.ingestInboundEmail({
+      fromEmail,
+      fromName,
+      toEmail: Array.isArray(data.to) ? String(data.to[0] || 'contact@ophireummultimedia.com') : String(data.to || 'contact@ophireummultimedia.com'),
+      subject: String(data.subject || '(No Subject)'),
+      textBody: String(data.text || data.textBody || ''),
+      htmlBody: String(data.html || data.htmlBody || ''),
+      providerMessageId: data.email_id || data.messageId,
+      inReplyTo: data.in_reply_to || data.inReplyTo,
+      headers: typeof data.headers === 'object' && data.headers ? data.headers : {},
+      attachments: Array.isArray(data.attachments) ? data.attachments : [],
+    });
+    res.status(200).json({
+      success: true,
+      threadId: ingested.thread.id,
+      threadCode: ingested.thread.threadCode,
+      messageId: ingested.message.id,
+      loopSuppressed: ingested.loopSuppressed,
+    });
+  });
+
+  app.use(
+    '/api/admin',
+    createEnterpriseAdminRouter({
+      authService,
+      db,
+      portalRepo,
+      emailService,
+      calendarService,
+      adminIdentityService,
+      catalogPimService,
+      cmsService,
+      communicationsService,
+      enterpriseOpsService,
+      geminiConfigured: Boolean(ai),
+      dbProviderLabel: activeDbProvider,
     })
   );
 
