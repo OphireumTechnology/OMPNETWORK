@@ -2,6 +2,7 @@ import { DatabaseRepository, SolutionRequestRecord, AppointmentRecord, EmailOutb
 import { escapeHtml } from '../validation';
 import { logStructured } from '../logger';
 import crypto from 'crypto';
+import { renderCorporateEmail } from './corporateEmailTemplate';
 import { COMPANY_CONFIG } from '../../data/companyConfig';
 import { BRAND_ASSETS } from '../../data/brandAssets';
 
@@ -69,6 +70,12 @@ export class ResendEmailTransport implements EmailTransport {
       };
     }
 
+    // Preserve the configured corporate mailbox, but enforce the official display name.
+    const mailbox = (params.from.match(/<([^<>]+)>$/)?.[1] ?? params.from).trim();
+    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@ophireummultimedia\.com$/i.test(mailbox)) {
+      return { status: 'failed', error: 'Sender must use the authorized OPHIREUM corporate domain.' };
+    }
+    const branded = renderCorporateEmail(params.subject, params.text);
     try {
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -78,11 +85,12 @@ export class ResendEmailTransport implements EmailTransport {
           ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
         },
         body: JSON.stringify({
-          from: params.from,
+          from: `OPHIREUM MULTIMEDIA PRODUCTION <${mailbox}>`,
           to: [params.to],
           subject: params.subject,
-          html: params.html,
-          text: params.text,
+          html: branded.html,
+          text: branded.text,
+          reply_to: mailbox,
         }),
       });
 
@@ -94,10 +102,10 @@ export class ResendEmailTransport implements EmailTransport {
         };
       }
 
-      return {
-        status: 'sent',
-        providerReference: typeof payload?.id === 'string' ? payload.id : undefined,
-      };
+      if (typeof payload?.id !== 'string' || !payload.id.trim()) {
+        return { status: 'failed', error: 'Provider response did not include a message ID.' };
+      }
+      return { status: 'sent', providerReference: payload.id };
     } catch (err: any) {
       return {
         status: 'failed',
@@ -116,7 +124,7 @@ export class TransactionalEmailService {
     private readonly transport: EmailTransport = new ResendEmailTransport()
   ) {
     this.fromAddress =
-      process.env.EMAIL_FROM || 'Ophireum Multimedia Production <no-reply@ophireummultimedia.com>';
+      process.env.EMAIL_FROM || 'OPHIREUM MULTIMEDIA PRODUCTION <admin@ophireummultimedia.com>';
     this.adminInbox =
       process.env.ADMIN_NOTIFICATION_EMAIL || 'ophireum.multimedia@gmail.com';
   }
@@ -139,6 +147,18 @@ export class TransactionalEmailService {
     // Duplicate-send guard: never re-dispatch messages already accepted by provider or confirmed delivered
     if (this.isAlreadyDispatchedOrDelivered(item.status)) {
       return item.status;
+    }
+
+    // Security tokens are intentionally never persisted. A retry must request a fresh token,
+    // rather than sending a branded but unusable redacted credential.
+    if (!transientBody && /\[REDACTED_(?:VERIFICATION|RECOVERY)_TOKEN\]/.test(item.textBody)) {
+      await this.db.updateOutboxStatus(item.id, {
+        status: 'failed',
+        deliveryAttempts: TransactionalEmailService.MAX_DELIVERY_ATTEMPTS,
+        lastError: 'A fresh verification or recovery request is required.',
+        nextRetryAt: null,
+      });
+      return 'failed';
     }
 
     const attemptNumber = item.deliveryAttempts + 1;
