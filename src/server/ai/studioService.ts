@@ -15,6 +15,7 @@
 
 import crypto from 'crypto';
 import type { GoogleGenAI } from '@google/genai';
+import type { AiProviderGovernanceService } from './providerGovernance';
 import type { PostgresPoolManager } from '../db/postgresPool';
 import { resolveModelForCapability, SUPPORTED_GEMINI_MODELS } from './providerGovernance';
 
@@ -40,7 +41,7 @@ export interface StudioAssetVersion {
   checksumSha256: string;
   storageKey: string;
   providerModel: string | null;
-  providerStatus: 'generated_live' | 'structured_blueprint' | 'uploaded_verified' | 'disabled_provider_unconfigured';
+  providerStatus: 'generated_live' | 'structured_blueprint' | 'uploaded_verified' | 'unverified_storage_reference' | 'disabled_provider_unconfigured';
   createdBy: string;
   createdAt: string;
   notes?: string;
@@ -60,6 +61,7 @@ export interface StudioRenderJob {
 
 export interface StudioProductionProject {
   id: string;
+  version: number;
   referenceCode: string;
   title: string;
   clientOrganization: string;
@@ -145,27 +147,43 @@ function generateStructuredScenes(brief: string, durationTargetSeconds: number):
   ];
 }
 
+export class StudioPersistenceUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = 'STUDIO_PERSISTENCE_UNAVAILABLE';
+  constructor() { super('Studio durable persistence unavailable'); }
+}
+
 export class MultimediaStudioService {
   private readonly localProjects = new Map<string, StudioProductionProject>();
 
   constructor(
     private readonly postgresPool: PostgresPoolManager | null = null,
-    private readonly aiClient: GoogleGenAI | null = null
+    private readonly aiClient: GoogleGenAI | null = null,
+    private readonly aiGovernance: AiProviderGovernanceService | null = null
   ) {}
 
-  private async persistProject(project: StudioProductionProject): Promise<void> {
+  private async persistProject(project: StudioProductionProject, previousVersion?: number): Promise<boolean> {
     if (this.postgresPool?.isConfigured) {
-      await this.postgresPool.query(
-        `INSERT INTO public.portal_domain_records (domain, record_id, payload, updated_at)
-         VALUES ($1, $2, $3::jsonb, NOW())
-         ON CONFLICT (domain, record_id)
-         DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-        [DOMAIN_NAMESPACE, project.id, JSON.stringify(project)]
+      if (previousVersion === undefined) {
+        await this.postgresPool.query(
+          `INSERT INTO public.portal_domain_records (domain, record_id, payload, updated_at)
+           VALUES ($1, $2, $3::jsonb, NOW())`,
+          [DOMAIN_NAMESPACE, project.id, JSON.stringify(project)]
+        );
+        return true;
+      }
+      const result = await this.postgresPool.query(
+        `UPDATE public.portal_domain_records SET payload = $3::jsonb, updated_at = NOW()
+         WHERE domain = $1 AND record_id = $2
+         AND COALESCE((payload->>'version')::integer, 1) = $4 RETURNING record_id`,
+        [DOMAIN_NAMESPACE, project.id, JSON.stringify(project), previousVersion]
       );
-      return;
+      return result.rows.length === 1;
     }
-    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
-    this.localProjects.set(project.id, project);
+    if (process.env.NODE_ENV === 'production') throw new StudioPersistenceUnavailableError();
+    if (previousVersion !== undefined && (this.localProjects.get(project.id)?.version ?? 1) !== previousVersion) return false;
+    this.localProjects.set(project.id, structuredClone(project));
+    return true;
   }
 
   public async listProjects(): Promise<StudioProductionProject[]> {
@@ -174,10 +192,10 @@ export class MultimediaStudioService {
         `SELECT payload FROM public.portal_domain_records WHERE domain = $1 ORDER BY updated_at DESC LIMIT 100`,
         [DOMAIN_NAMESPACE]
       );
-      return rows.map((r) => r.payload);
+      return rows.map((r) => ({ ...r.payload, version: r.payload.version ?? 1 }));
     }
-    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
-    return Array.from(this.localProjects.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    if (process.env.NODE_ENV === 'production') throw new StudioPersistenceUnavailableError();
+    return Array.from(this.localProjects.values(), (p) => structuredClone(p)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   public async getProject(id: string): Promise<StudioProductionProject | null> {
@@ -186,10 +204,11 @@ export class MultimediaStudioService {
         `SELECT payload FROM public.portal_domain_records WHERE domain = $1 AND record_id = $2 LIMIT 1`,
         [DOMAIN_NAMESPACE, id]
       );
-      return rows[0]?.payload ?? null;
+      return rows[0] ? { ...rows[0].payload, version: rows[0].payload.version ?? 1 } : null;
     }
-    if (process.env.NODE_ENV === 'production') throw new Error('Studio durable persistence unavailable');
-    return this.localProjects.get(id) || null;
+    if (process.env.NODE_ENV === 'production') throw new StudioPersistenceUnavailableError();
+    const local = this.localProjects.get(id);
+    return local ? structuredClone(local) : null;
   }
 
   public getProviderAdapterStatus() {
@@ -234,7 +253,7 @@ export class MultimediaStudioService {
   }): Promise<StudioProductionProject> {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
-    const referenceCode = `OPM-STU-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const referenceCode = `OPM-STU-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const durationTargetSeconds = Math.max(15, Math.min(300, Math.floor(input.durationTargetSeconds || 45)));
     const storyboard = generateStructuredScenes(input.creativeBrief, durationTargetSeconds);
     let scriptText = storyboard
@@ -242,10 +261,16 @@ export class MultimediaStudioService {
       .join('\n\n');
     let scriptStatus: StudioAssetVersion['providerStatus'] = 'structured_blueprint';
 
-    if (this.aiClient) {
+    if (process.env.NODE_ENV === 'production' && !this.postgresPool?.isConfigured) throw new StudioPersistenceUnavailableError();
+    if (this.aiClient && this.aiGovernance) {
+      const estimatedTokens = Math.min(4096, Math.max(512, Math.ceil(input.creativeBrief.length / 4) + 1024));
+      const estimatedCostUsd = Number((estimatedTokens * 0.000001).toFixed(6));
+      const reservation = await this.aiGovernance.reserveExecutionDurable({ agentCode: 'A07', tenantKey: 'studio_script', estimatedTokens, estimatedCostUsd });
+      if (reservation.allowed) {
       try {
         const res = await this.aiClient.models.generateContent({
           model: SUPPORTED_GEMINI_MODELS.textPrimary,
+          config: { maxOutputTokens: 1024 },
           contents: [
             'Draft a concise multimedia production script with scene cues for the following client brief.',
             `Title: ${input.title}`,
@@ -258,8 +283,10 @@ export class MultimediaStudioService {
           scriptText = res.text.trim();
           scriptStatus = 'generated_live';
         }
+        await reservation.reconcile({ actualTokens: res.usageMetadata?.totalTokenCount ?? estimatedTokens, actualCostUsd: estimatedCostUsd });
       } catch {
-        // Keep deterministic structured script on provider error
+        await reservation.release('studio_provider_error');
+      }
       }
     }
 
@@ -279,6 +306,7 @@ export class MultimediaStudioService {
 
     const project: StudioProductionProject = {
       id,
+      version: 1,
       referenceCode,
       title: input.title,
       clientOrganization: input.clientOrganization,
@@ -309,6 +337,9 @@ export class MultimediaStudioService {
     mimeType?: string;
     storageKey?: string;
     contentSeed?: string;
+    verifiedChecksumSha256?: string;
+    byteLength?: number;
+    expectedVersion?: number;
     notes?: string;
     actor: string;
   }): Promise<{ project?: StudioProductionProject; asset?: StudioAssetVersion; job?: StudioRenderJob; error?: string; statusCode?: number }> {
@@ -316,6 +347,8 @@ export class MultimediaStudioService {
     if (!project) {
       return { error: 'Studio production project not found.', statusCode: 404 };
     }
+    const previousVersion = project.version;
+    if (input.expectedVersion !== undefined && input.expectedVersion !== previousVersion) return { error: 'Studio project version conflict.', statusCode: 409 };
     const now = new Date().toISOString();
     const previousVersions = project.assets.filter((a) => a.kind === input.kind);
     const nextVersion = previousVersions.length + 1;
@@ -340,14 +373,14 @@ export class MultimediaStudioService {
       kind: input.kind,
       status: providerAvailable
         ? input.storageKey
-          ? 'completed'
+          ? 'queued'
           : 'queued'
         : 'disabled_provider_unconfigured',
       providerModel: model,
       requestedBy: input.actor,
       detail: providerAvailable
         ? input.storageKey
-          ? `Asset version v${nextVersion} registered with verified storage key.`
+          ? `Asset version v${nextVersion} registered with unverified storage reference.`
           : `Async render job queued for ${model}.`
         : `Media adapter for ${input.kind} (${model}) is disabled until GEMINI_API_KEY is configured; no fake media binary generated.`,
       createdAt: now,
@@ -369,7 +402,7 @@ export class MultimediaStudioService {
         `private/studio/${project.referenceCode}/${input.kind}-v${nextVersion}`,
       providerModel: model,
       providerStatus: input.storageKey
-        ? 'uploaded_verified'
+        ? 'unverified_storage_reference'
         : providerAvailable
           ? 'structured_blueprint'
           : 'disabled_provider_unconfigured',
@@ -384,11 +417,12 @@ export class MultimediaStudioService {
     if (project.approvalStatus === 'draft') {
       project.approvalStatus = 'in_review';
     }
-    await this.persistProject(project);
+    project.version = previousVersion + 1;
+    if (!(await this.persistProject(project, previousVersion))) return { error: 'Studio project version conflict.', statusCode: 409 };
     return { project, asset, job };
   }
 
-  public async generateSubtitles(projectId: string, actor: string): Promise<{
+  public async generateSubtitles(projectId: string, actor: string, expectedVersion?: number): Promise<{
     project?: StudioProductionProject;
     srt?: string;
     asset?: StudioAssetVersion;
@@ -400,6 +434,8 @@ export class MultimediaStudioService {
       return { error: 'Studio production project not found.', statusCode: 404 };
     }
     const srt = buildSrtFromStoryboard(project.storyboard);
+    const previousVersion = project.version;
+    if (expectedVersion !== undefined && expectedVersion !== previousVersion) return { error: 'Studio project version conflict.', statusCode: 409 };
     const now = new Date().toISOString();
     const nextVersion = project.assets.filter((a) => a.kind === 'subtitles').length + 1;
     const asset: StudioAssetVersion = {
@@ -418,7 +454,8 @@ export class MultimediaStudioService {
     project.subtitleSrt = srt;
     project.assets.push(asset);
     project.updatedAt = now;
-    await this.persistProject(project);
+    project.version = previousVersion + 1;
+    if (!(await this.persistProject(project, previousVersion))) return { error: 'Studio project version conflict.', statusCode: 409 };
     return { project, srt, asset };
   }
 
@@ -427,6 +464,7 @@ export class MultimediaStudioService {
     decision: 'approved' | 'changes_requested';
     actor: string;
     note?: string;
+    expectedVersion?: number;
   }): Promise<{ project?: StudioProductionProject; error?: string; statusCode?: number }> {
     const project = await this.getProject(input.projectId);
     if (!project) {
@@ -438,6 +476,8 @@ export class MultimediaStudioService {
         statusCode: 400,
       };
     }
+    const previousVersion = project.version;
+    if (input.expectedVersion !== undefined && input.expectedVersion !== previousVersion) return { error: 'Studio project version conflict.', statusCode: 409 };
     const now = new Date().toISOString();
     project.approvalStatus = input.decision;
     project.approvedBy = input.actor;
@@ -445,7 +485,8 @@ export class MultimediaStudioService {
     project.approvalNote = input.note;
     project.deliveryReady = input.decision === 'approved';
     project.updatedAt = now;
-    await this.persistProject(project);
+    project.version = previousVersion + 1;
+    if (!(await this.persistProject(project, previousVersion))) return { error: 'Studio project version conflict.', statusCode: 409 };
     return { project };
   }
 }
