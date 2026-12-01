@@ -138,19 +138,33 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
   const [incAgent, setIncAgent] = useState('');
   const [incKillSwitch, setIncKillSwitch] = useState(false);
 
+  const requestJson = useCallback(
+    async (path: string, init?: RequestInit): Promise<any> => {
+      const raw = await adminFetch(path, init);
+      if (raw && typeof raw === 'object' && 'ok' in raw && 'data' in raw) {
+        if (!raw.ok) {
+          throw new Error(raw.data?.error || `Request failed (HTTP ${raw.status})`);
+        }
+        return raw.data;
+      }
+      return raw;
+    },
+    [adminFetch]
+  );
+
   const loadCommandCenter = useCallback(async () => {
     setLoading(true);
     try {
       const [ov, dir, wfs, rns, sch, evs, wss, intg, incs] = await Promise.all([
-        adminFetch('/api/ai/command-center/overview'),
-        adminFetch('/api/ai/command-center/agents'),
-        adminFetch('/api/ai/command-center/workflows'),
-        adminFetch('/api/ai/command-center/runs?limit=50'),
-        adminFetch('/api/ai/command-center/schedules'),
-        adminFetch('/api/ai/command-center/evaluations'),
-        adminFetch('/api/ai/command-center/workspaces'),
-        adminFetch('/api/ai/command-center/integrations'),
-        adminFetch('/api/ai/command-center/incidents'),
+        requestJson('/api/ai/command-center/overview'),
+        requestJson('/api/ai/command-center/agents'),
+        requestJson('/api/ai/command-center/workflows'),
+        requestJson('/api/ai/command-center/runs?limit=50'),
+        requestJson('/api/ai/command-center/schedules'),
+        requestJson('/api/ai/command-center/evaluations'),
+        requestJson('/api/ai/command-center/workspaces'),
+        requestJson('/api/ai/command-center/integrations'),
+        requestJson('/api/ai/command-center/incidents'),
       ]);
       setOverview(ov.overview || null);
       setAgents(dir.agents || []);
@@ -168,7 +182,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [adminFetch, onBanner]);
+  }, [requestJson, onBanner]);
 
   useEffect(() => {
     void loadCommandCenter();
@@ -200,7 +214,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
     e.preventDefault();
     if (!editingAgent) return;
     try {
-      const res = await adminFetch(`/api/ai/command-center/agents/${editingAgent.code}/config`, {
+      const res = await requestJson(`/api/ai/command-center/agents/${editingAgent.code}/config`, {
         method: 'PATCH',
         body: JSON.stringify({
           enabled: cfgEnabled,
@@ -220,7 +234,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleLaunchWorkflow = async (workflowCode: string) => {
     try {
-      const res = await adminFetch(`/api/ai/command-center/workflows/${workflowCode}/execute`, {
+      const res = await requestJson(`/api/ai/command-center/workflows/${workflowCode}/execute`, {
         method: 'POST',
         body: JSON.stringify({ brief: launchBrief }),
       });
@@ -260,7 +274,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
         promptTemplate: s.type === 'agent_task' ? s.promptTemplate : undefined,
         dependsOn: s.dependsOn,
       }));
-      const res = await adminFetch('/api/ai/command-center/workflows', {
+      const res = await requestJson('/api/ai/command-center/workflows', {
         method: 'POST',
         body: JSON.stringify({
           workflowCode: wfCode,
@@ -279,7 +293,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleInspectRun = async (runId: string) => {
     try {
-      const res = await adminFetch(`/api/ai/command-center/runs/${runId}`);
+      const res = await requestJson(`/api/ai/command-center/runs/${runId}`);
       setSelectedRunDetail(res.run);
     } catch (err: any) {
       onBanner(`Run detail error: ${err?.message}`);
@@ -288,7 +302,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleDecideApproval = async (runId: string, decision: 'approved' | 'rejected', actionHash?: string) => {
     try {
-      const res = await adminFetch(`/api/ai/command-center/runs/${runId}/approve`, {
+      const res = await requestJson(`/api/ai/command-center/runs/${runId}/approve`, {
         method: 'POST',
         body: JSON.stringify({ decision, actionHash, note: approvalNote }),
       });
@@ -303,7 +317,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleCancelRun = async (runId: string) => {
     try {
-      const res = await adminFetch(`/api/ai/command-center/runs/${runId}/cancel`, {
+      const res = await requestJson(`/api/ai/command-center/runs/${runId}/cancel`, {
         method: 'POST',
         body: JSON.stringify({ reason: 'Cancelled from Executive Command Center' }),
       });
@@ -318,7 +332,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await adminFetch('/api/ai/command-center/schedules', {
+      const res = await requestJson('/api/ai/command-center/schedules', {
         method: 'POST',
         body: JSON.stringify({
           name: schedName,
@@ -336,7 +350,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleToggleSchedule = async (id: string, status: 'active' | 'paused' | 'cancelled') => {
     try {
-      await adminFetch(`/api/ai/command-center/schedules/${id}/status`, {
+      await requestJson(`/api/ai/command-center/schedules/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
@@ -349,7 +363,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleTriggerDueSchedules = async () => {
     try {
-      const res = await adminFetch('/api/ai/command-center/schedules/trigger-due', { method: 'POST', body: '{}' });
+      const res = await requestJson('/api/ai/command-center/schedules/trigger-due', { method: 'POST', body: '{}' });
       onBanner(`Scheduler sweep complete: ${res.triggeredCount} triggered, ${res.skippedCount} skipped.`);
       await loadCommandCenter();
     } catch (err: any) {
@@ -360,7 +374,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
   const handleRunEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await adminFetch('/api/ai/command-center/evaluations/run', {
+      const res = await requestJson('/api/ai/command-center/evaluations/run', {
         method: 'POST',
         body: JSON.stringify({ agentCode: evalAgentCode, datasetName: evalDataset }),
       });
@@ -376,7 +390,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
   const handleCreateWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await adminFetch('/api/ai/command-center/workspaces', {
+      const res = await requestJson('/api/ai/command-center/workspaces', {
         method: 'POST',
         body: JSON.stringify({
           tenantScope: wsTenantScope,
@@ -395,7 +409,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
   const handleCreateIncident = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await adminFetch('/api/ai/command-center/incidents', {
+      const res = await requestJson('/api/ai/command-center/incidents', {
         method: 'POST',
         body: JSON.stringify({
           severity: incSeverity,
@@ -418,7 +432,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleResolveIncident = async (id: string) => {
     try {
-      await adminFetch(`/api/ai/command-center/incidents/${id}`, {
+      await requestJson(`/api/ai/command-center/incidents/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'resolved', resolutionNote: 'Resolved from AI Command Center.' }),
       });
@@ -431,7 +445,7 @@ export const WorkforceCommandCenter: React.FC<WorkforceCommandCenterProps> = ({
 
   const handleToggleGlobalKillSwitch = async (suspend: boolean) => {
     try {
-      await adminFetch('/api/admin/ai/governance', {
+      await requestJson('/api/admin/ai/governance', {
         method: 'PATCH',
         body: JSON.stringify({
           scopeKey: 'global',

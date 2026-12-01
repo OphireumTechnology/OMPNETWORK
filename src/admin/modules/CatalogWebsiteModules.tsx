@@ -122,6 +122,8 @@ export const CatalogPimModule: React.FC<{
     if (res.ok) {
       onNotify(`Duplicated item as "${res.data?.product?.title}" (draft)`);
       await onRefresh();
+    } else {
+      onNotify(res.data?.error || 'Failed to duplicate catalog item.');
     }
   };
 
@@ -133,6 +135,8 @@ export const CatalogPimModule: React.FC<{
     if (res.ok) {
       onNotify(product.archivedAt ? `Restored "${product.title}"` : `Archived "${product.title}"`);
       await onRefresh();
+    } else {
+      onNotify(res.data?.error || 'Failed to update catalog archive state.');
     }
   };
 
@@ -144,6 +148,8 @@ export const CatalogPimModule: React.FC<{
     if (res.ok) {
       onNotify(`Rolled back catalog item to version v${version}`);
       await onRefresh();
+    } else {
+      onNotify(res.data?.error || 'Catalog version rollback failed.');
     }
   };
 

@@ -188,6 +188,7 @@ export const AdminConsoleApp: React.FC = () => {
   const [orders, setOrders] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [studioProjects, setStudioProjects] = useState<any[]>([]);
+  const [studioAdapters, setStudioAdapters] = useState<Record<string, { provider: string; model: string; status: string }> | null>(null);
   const [cmsEntries, setCmsEntries] = useState<any[]>([]);
   const [inboxThreads, setInboxThreads] = useState<any[]>([]);
   const [outboxOverview, setOutboxOverview] = useState<{ summary: any; records: any[] }>({ summary: null, records: [] });
@@ -306,7 +307,10 @@ export const AdminConsoleApp: React.FC = () => {
       if (aptRes.ok) setAppointments(aptRes.data.appointments || aptRes.data.records || []);
       if (ordRes.ok) setOrders(ordRes.data.records || []);
       if (projRes.ok) setProjects(projRes.data.records || []);
-      if (studioRes.ok) setStudioProjects(studioRes.data.projects || studioRes.data.records || []);
+      if (studioRes.ok) {
+        setStudioProjects(studioRes.data.projects || studioRes.data.records || []);
+        if (studioRes.data.adapters) setStudioAdapters(studioRes.data.adapters);
+      }
       if (cmsRes.ok) setCmsEntries(cmsRes.data.entries || []);
       if (inboxRes.ok) setInboxThreads(inboxRes.data.threads || []);
       if (outboxRes.ok) setOutboxOverview({ summary: outboxRes.data.summary, records: outboxRes.data.records || [] });
@@ -1111,6 +1115,7 @@ export const AdminConsoleApp: React.FC = () => {
           {activeModule === 'studio' && (
             <StudioProjectsModule
               studioProjects={studioProjects}
+              studioAdapters={studioAdapters}
               adminFetch={adminFetch}
               onRefresh={refreshAllData}
               onNotify={setStatusBanner}

@@ -1147,6 +1147,68 @@ export function createApp(deps: AppDependencies = {}): {
     }
   );
 
+  app.patch(
+    '/api/admin/appointments/:referenceCode',
+    authService.requirePermission('appointments.write'),
+    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+      try {
+        const referenceCode = sanitizePlainText(req.params.referenceCode, 60);
+        const existing = await db.getAppointmentByReference(referenceCode);
+        if (!existing) {
+          res.status(404).json({ success: false, error: 'Appointment reference not found.' });
+          return;
+        }
+        const rawStatus = sanitizePlainText(req.body?.status || req.body?.action, 30).toLowerCase();
+        const normalizedStatus =
+          rawStatus === 'confirmed' || rawStatus === 'confirm'
+            ? 'confirmed'
+            : rawStatus === 'cancelled' || rawStatus === 'cancel'
+              ? 'cancelled'
+              : null;
+        if (!normalizedStatus) {
+          res.status(400).json({
+            success: false,
+            error: 'Valid status ("confirmed" or "cancelled") is required.',
+          });
+          return;
+        }
+
+        if (normalizedStatus === 'cancelled') {
+          await calendarService
+            .cancelConsultationEvent({
+              eventId: existing.calendarEventId,
+              referenceCode,
+              correlationId: req.correlationId,
+            })
+            .catch(() => undefined);
+        }
+
+        const updated = await db.updateAppointment(referenceCode, {
+          status: normalizedStatus,
+          ...(typeof req.body?.meetingLink === 'string'
+            ? { meetingLink: sanitizePlainText(req.body.meetingLink, 300) }
+            : {}),
+        });
+        await emailService
+          .enqueueAndSendAppointmentUpdateEmails(updated, normalizedStatus, req.correlationId)
+          .catch(() => undefined);
+        await db.writeAuditLog({
+          correlationId: req.correlationId,
+          actor: req.adminUser?.email || 'admin',
+          actorRole: req.adminUser?.role || 'admin',
+          action: normalizedStatus === 'confirmed' ? 'consultation_confirmed' : 'consultation_cancelled',
+          entityType: 'consultation_appointments',
+          entityId: referenceCode,
+          details: { previousStatus: existing.status, newStatus: normalizedStatus },
+        });
+        const { managementTokenHash: _hidden, ...safeUpdated } = updated;
+        res.json({ success: true, appointment: safeUpdated });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.get(
     '/api/admin/audit-logs',
     authService.requireAdmin,

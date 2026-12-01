@@ -7,13 +7,13 @@ import {
   UserPlus,
   Users,
   Wallet,
-  Film,
   Briefcase,
   BarChart3,
   KeyRound,
   LogOut,
 } from 'lucide-react';
 import type { AdminFetchHelper } from './CatalogWebsiteModules';
+export { StudioProjectsModule } from './MultimediaStudioModule';
 
 const fmtUsdMinor = (minor: number | null | undefined, currency = 'USD'): string => {
   const sym = currency === 'PHP' ? '₱' : '$';
@@ -181,14 +181,23 @@ export const FinanceCommandModule: React.FC<{
 
   const handleRecordExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    const amountMinor = Math.round(Number(expDollars) * 100);
+    if (!expCategory.trim() || !expVendor.trim() || !expDesc.trim()) {
+      onNotify('Category, vendor name, and description are required to record an expense.');
+      return;
+    }
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
+      onNotify('Enter a valid positive USD expense amount greater than 0.');
+      return;
+    }
     const res = await adminFetch('/api/admin/finance/expenses', {
       method: 'POST',
       body: JSON.stringify({
-        category: expCategory,
-        vendorName: expVendor,
-        description: expDesc,
+        category: expCategory.trim(),
+        vendorName: expVendor.trim(),
+        description: expDesc.trim(),
         currency: 'USD',
-        amountMinor: Math.round(Number(expDollars) * 100),
+        amountMinor,
       }),
     });
     if (res.ok) {
@@ -204,13 +213,22 @@ export const FinanceCommandModule: React.FC<{
 
   const handleCreateQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
+    const unitPriceMinor = Math.round(Number(qUnitDollars) * 100);
+    if (!qClientName.trim() || !qClientEmail.trim() || !qItemTitle.trim()) {
+      onNotify('Client name, client email, and line item title are required to create a quotation.');
+      return;
+    }
+    if (!Number.isFinite(unitPriceMinor) || unitPriceMinor <= 0) {
+      onNotify('Enter a valid positive USD line item price greater than 0.');
+      return;
+    }
     const res = await adminFetch('/api/admin/finance/quotations', {
       method: 'POST',
       body: JSON.stringify({
-        clientName: qClientName,
-        clientEmail: qClientEmail,
+        clientName: qClientName.trim(),
+        clientEmail: qClientEmail.trim(),
         currency: 'USD',
-        lineItems: [{ title: qItemTitle, quantity: 1, unitPriceMinor: Math.round(Number(qUnitDollars) * 100) }],
+        lineItems: [{ title: qItemTitle.trim(), quantity: 1, unitPriceMinor }],
       }),
     });
     if (res.ok) {
@@ -521,17 +539,20 @@ export const SecurityCenterModule: React.FC<{
     if (res.ok) {
       onNotify(`Session ${jti.slice(0, 10)} revoked immediately.`);
       await onRefresh();
+    } else {
+      onNotify(res.data?.error || 'Failed to revoke administrator session.');
     }
   };
 
   const handleStartMfa = async () => {
-    const res = await adminFetch('/api/admin/mfa/enroll', { method: 'POST' });
+    const res = await adminFetch('/api/admin/auth/mfa/enroll', { method: 'POST' });
     if (res.ok) {
       setMfaEnrollment({
         secret: res.data.secret,
         otpAuthUri: res.data.otpAuthUri,
         recoveryCodes: res.data.recoveryCodes || [],
       });
+      onNotify('TOTP MFA enrollment initialized. Scan or enter the secret in your authenticator app and confirm with a 6-digit code.');
     } else {
       onNotify(res.data?.error || 'Could not initiate MFA enrollment.');
     }
@@ -539,9 +560,13 @@ export const SecurityCenterModule: React.FC<{
 
   const handleConfirmMfa = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await adminFetch('/api/admin/mfa/confirm', {
+    if (!mfaConfirmCode.trim()) {
+      onNotify('Enter the 6-digit authenticator code to confirm MFA enrollment.');
+      return;
+    }
+    const res = await adminFetch('/api/admin/auth/mfa/confirm', {
       method: 'POST',
-      body: JSON.stringify({ code: mfaConfirmCode }),
+      body: JSON.stringify({ code: mfaConfirmCode.trim() }),
     });
     if (res.ok) {
       setMfaEnrollment(null);
@@ -582,6 +607,18 @@ export const SecurityCenterModule: React.FC<{
           <div className="font-semibold text-white">Complete Authenticator App Enrollment</div>
           <div className="font-mono text-cyan-300">Secret: {mfaEnrollment.secret}</div>
           <div className="break-all font-mono text-[11px] text-slate-400">{mfaEnrollment.otpAuthUri}</div>
+          {mfaEnrollment.recoveryCodes.length > 0 && (
+            <div className="rounded border border-slate-800 bg-slate-950 p-2">
+              <div className="mb-1 text-[11px] font-semibold text-amber-300">
+                Single-Use Recovery Codes (Store Securely Now):
+              </div>
+              <div className="grid grid-cols-2 gap-1 font-mono text-[11px] text-slate-200 sm:grid-cols-5">
+                {mfaEnrollment.recoveryCodes.map((code) => (
+                  <span key={code}>{code}</span>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex items-center gap-2 pt-2">
             <input
               required
@@ -813,77 +850,6 @@ export const GlobalSettingsModule: React.FC<{
   );
 };
 
-export const StudioProjectsModule: React.FC<{
-  studioProjects: any[];
-  adminFetch: AdminFetchHelper;
-  onRefresh: () => Promise<void>;
-  onNotify: (msg: string) => void;
-}> = ({ studioProjects, adminFetch, onRefresh, onNotify }) => {
-  const [title, setTitle] = useState('');
-  const [clientName, setClientName] = useState('');
-  const [productionType, setProductionType] = useState('commercial_video');
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await adminFetch('/api/ai/studio/projects', {
-      method: 'POST',
-      body: JSON.stringify({ title, clientName, productionType }),
-    });
-    if (res.ok) {
-      setTitle('');
-      setClientName('');
-      onNotify(`Created studio production "${res.data?.project?.title}"`);
-      await onRefresh();
-    } else {
-      onNotify(res.data?.error || 'Studio project creation failed.');
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="border-b border-slate-800 pb-4">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-          <Film className="h-5 w-5 text-[#00C2C7]" /> Multimedia Production Studio Pipeline
-        </h2>
-        <p className="text-xs text-slate-400">
-          Optimistic concurrency-protected multimedia productions, AI script generation, and verified storage asset review.
-        </p>
-      </div>
-      <form onSubmit={handleCreate} className="grid grid-cols-1 gap-2 rounded border border-slate-800 bg-slate-900/50 p-4 md:grid-cols-4">
-        <input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Production Title" className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white" />
-        <input required value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="Client / Brand" className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white" />
-        <select value={productionType} onChange={(e) => setProductionType(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white">
-          <option value="commercial_video">Commercial Video</option>
-          <option value="brand_film">Brand Film</option>
-          <option value="product_launch">Product Launch</option>
-          <option value="motion_graphics">Motion Graphics</option>
-        </select>
-        <button type="submit" className="rounded bg-[#00C2C7] px-3 py-1.5 text-xs font-semibold text-slate-950">
-          Create Studio Project
-        </button>
-      </form>
-      <div className="space-y-2">
-        {studioProjects.length === 0 ? (
-          <div className="rounded border border-slate-800 bg-slate-950 p-6 text-center text-xs text-slate-500">
-            No active studio productions yet.
-          </div>
-        ) : (
-          studioProjects.map((sp) => (
-            <div key={sp.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 p-3 text-xs">
-              <div>
-                <span className="font-mono text-cyan-400">{sp.projectReference}</span> ·{' '}
-                <strong className="text-white">{sp.title}</strong> ({sp.clientName})
-              </div>
-              <div className="font-mono text-slate-300">
-                {sp.stage} · v{sp.version ?? 1}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-};
 
 export const ProjectsAndCrmSummaryModule: React.FC<{
   mode: 'crm' | 'projects' | 'analytics';
@@ -1018,7 +984,17 @@ export const ProjectsAndCrmSummaryModule: React.FC<{
                 <div className="font-semibold text-white">Assign Production Team</div>
                 <input value={coordinatorName} onChange={(e) => setCoordinatorName(e.target.value)} placeholder="Coordinator" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
                 <input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Production Team" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
-                <button type="button" onClick={() => void onAssignProject(activeProjectId, coordinatorName, teamName)} className="w-full rounded bg-[#00C2C7] px-3 py-1.5 font-semibold text-slate-950">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!coordinatorName.trim() || !teamName.trim()) {
+                      onNotify('Both coordinator and production team are required.');
+                      return;
+                    }
+                    void onAssignProject(activeProjectId, coordinatorName.trim(), teamName.trim());
+                  }}
+                  className="w-full rounded bg-[#00C2C7] px-3 py-1.5 font-semibold text-slate-950"
+                >
                   Save Assignment
                 </button>
               </div>
@@ -1029,7 +1005,17 @@ export const ProjectsAndCrmSummaryModule: React.FC<{
                 <input value={delivTitle} onChange={(e) => setDelivTitle(e.target.value)} placeholder="Deliverable Title" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
                 <input value={delivFileId} onChange={(e) => setDelivFileId(e.target.value)} placeholder="Verified Attachment File ID" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
                 <input value={delivDesc} onChange={(e) => setDelivDesc(e.target.value)} placeholder="Delivery Notes" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
-                <button type="button" onClick={() => void onUploadDeliverable(activeProjectId, delivTitle, delivDesc, delivFileId)} className="w-full rounded border border-cyan-700 px-3 py-1.5 font-semibold text-cyan-300">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!delivTitle.trim()) {
+                      onNotify('Deliverable title is required.');
+                      return;
+                    }
+                    void onUploadDeliverable(activeProjectId, delivTitle.trim(), delivDesc.trim(), delivFileId.trim());
+                  }}
+                  className="w-full rounded border border-cyan-700 px-3 py-1.5 font-semibold text-cyan-300"
+                >
                   Publish Deliverable
                 </button>
               </div>
@@ -1045,7 +1031,17 @@ export const ProjectsAndCrmSummaryModule: React.FC<{
                   <option value="declined">declined</option>
                 </select>
                 <input value={revResponse} onChange={(e) => setRevResponse(e.target.value)} placeholder="Team Response" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white" />
-                <button type="button" onClick={() => void onUpdateRevision(activeProjectId, revId, revStatus, revResponse)} className="w-full rounded border border-slate-700 px-3 py-1.5 font-semibold text-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!revId.trim()) {
+                      onNotify('Revision ID is required to update a revision request.');
+                      return;
+                    }
+                    void onUpdateRevision(activeProjectId, revId.trim(), revStatus, revResponse.trim());
+                  }}
+                  className="w-full rounded border border-slate-700 px-3 py-1.5 font-semibold text-slate-200"
+                >
                   Update Revision
                 </button>
               </div>
