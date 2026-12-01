@@ -2,6 +2,7 @@ import { DatabaseRepository, SolutionRequestRecord, AppointmentRecord, EmailOutb
 import { escapeHtml } from '../validation';
 import { logStructured } from '../logger';
 import crypto from 'crypto';
+import { renderCorporateEmail } from './corporateEmailTemplate';
 import { COMPANY_CONFIG } from '../../data/companyConfig';
 import { BRAND_ASSETS } from '../../data/brandAssets';
 
@@ -116,7 +117,7 @@ export class TransactionalEmailService {
     private readonly transport: EmailTransport = new ResendEmailTransport()
   ) {
     this.fromAddress =
-      process.env.EMAIL_FROM || 'Ophireum Multimedia Production <no-reply@ophireummultimedia.com>';
+      process.env.EMAIL_FROM || 'OPHIREUM MULTIMEDIA PRODUCTION <admin@ophireummultimedia.com>';
     this.adminInbox =
       process.env.ADMIN_NOTIFICATION_EMAIL || 'ophireum.multimedia@gmail.com';
   }
@@ -142,12 +143,13 @@ export class TransactionalEmailService {
     }
 
     const attemptNumber = item.deliveryAttempts + 1;
+    const branded = renderCorporateEmail(item.subject, transientBody?.textBody ?? item.textBody);
     const result = await this.transport.send({
       to: item.recipientEmail,
       from: this.fromAddress,
       subject: item.subject,
-      html: transientBody?.htmlBody ?? item.htmlBody,
-      text: transientBody?.textBody ?? item.textBody,
+      html: branded.html,
+      text: branded.text,
       idempotencyKey: item.dedupeKey,
     });
 
