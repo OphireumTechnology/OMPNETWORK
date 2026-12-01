@@ -38,9 +38,9 @@ import { WorkforceCommandCenter } from './WorkforceCommandCenter';
 import {
   AppointmentsAdminModule,
   CatalogPimModule,
-  CommunicationsInboxModule,
   WebsiteCmsModule,
 } from './modules/CatalogWebsiteModules';
+import { CommunicationsCenterModule } from './modules/CommunicationsCenterModule';
 import {
   ClientsLifecycleModule,
   FinanceCommandModule,
@@ -77,39 +77,55 @@ interface NavModuleItem {
   label: string;
   group: 'Overview' | 'Commerce & Clients' | 'AI & Production' | 'Operations & Governance';
   icon: React.ComponentType<{ className?: string }>;
+  requiredPermission?: string;
 }
 
 const ADMIN_MODULES: NavModuleItem[] = [
-  { key: 'dashboard', label: 'Executive Dashboard', group: 'Overview', icon: LayoutDashboard },
-  { key: 'analytics', label: 'Analytics & Reports', group: 'Overview', icon: BarChart3 },
-  { key: 'products', label: 'Products & Packages', group: 'Commerce & Clients', icon: Package },
-  { key: 'services', label: 'Services & Pricing', group: 'Commerce & Clients', icon: Sliders },
-  { key: 'clients', label: 'Client Accounts', group: 'Commerce & Clients', icon: Users },
-  { key: 'crm', label: 'CRM & Sales Pipeline', group: 'Commerce & Clients', icon: Briefcase },
-  { key: 'finance', label: 'Financial Command', group: 'Commerce & Clients', icon: Wallet },
-  { key: 'projects', label: 'Client Projects', group: 'AI & Production', icon: FolderKanban },
-  { key: 'ai-workforce', label: 'AI Workforce (43)', group: 'AI & Production', icon: Bot },
-  { key: 'innovation', label: 'Innovation Network', group: 'AI & Production', icon: Landmark },
-  { key: 'studio', label: 'Multimedia Studio', group: 'AI & Production', icon: Film },
-  { key: 'website', label: 'Website CMS', group: 'Operations & Governance', icon: Globe },
-  { key: 'communications', label: 'Corporate Inbox', group: 'Operations & Governance', icon: Mail },
-  { key: 'appointments', label: 'Appointments', group: 'Operations & Governance', icon: Calendar },
-  { key: 'staff', label: 'Staff & Identity', group: 'Operations & Governance', icon: UserCog },
-  { key: 'security', label: 'Security & Audit', group: 'Operations & Governance', icon: Shield },
-  { key: 'infrastructure', label: 'Infrastructure Health', group: 'Operations & Governance', icon: Server },
-  { key: 'settings', label: 'Global Settings', group: 'Operations & Governance', icon: Settings },
+  { key: 'dashboard', label: 'Executive Dashboard', group: 'Overview', icon: LayoutDashboard, requiredPermission: 'dashboard.read' },
+  { key: 'analytics', label: 'Analytics & Reports', group: 'Overview', icon: BarChart3, requiredPermission: 'analytics.read' },
+  { key: 'products', label: 'Products & Packages', group: 'Commerce & Clients', icon: Package, requiredPermission: 'products.read' },
+  { key: 'services', label: 'Services & Pricing', group: 'Commerce & Clients', icon: Sliders, requiredPermission: 'products.read' },
+  { key: 'clients', label: 'Client Accounts', group: 'Commerce & Clients', icon: Users, requiredPermission: 'customers.read' },
+  { key: 'crm', label: 'CRM & Sales Pipeline', group: 'Commerce & Clients', icon: Briefcase, requiredPermission: 'inquiries.read' },
+  { key: 'finance', label: 'Financial Command', group: 'Commerce & Clients', icon: Wallet, requiredPermission: 'orders.read' },
+  { key: 'projects', label: 'Client Projects', group: 'AI & Production', icon: FolderKanban, requiredPermission: 'projects.read' },
+  { key: 'ai-workforce', label: 'AI Workforce (43)', group: 'AI & Production', icon: Bot, requiredPermission: 'ai.read' },
+  { key: 'innovation', label: 'Innovation Network', group: 'AI & Production', icon: Landmark, requiredPermission: 'ai.read' },
+  { key: 'studio', label: 'Multimedia Studio', group: 'AI & Production', icon: Film, requiredPermission: 'ai.read' },
+  { key: 'website', label: 'Website CMS', group: 'Operations & Governance', icon: Globe, requiredPermission: 'website.content.write' },
+  { key: 'communications', label: 'Communications Center', group: 'Operations & Governance', icon: Mail, requiredPermission: 'communications.read' },
+  { key: 'appointments', label: 'Appointments', group: 'Operations & Governance', icon: Calendar, requiredPermission: 'appointments.read' },
+  { key: 'staff', label: 'Staff & Identity', group: 'Operations & Governance', icon: UserCog, requiredPermission: 'staff.manage' },
+  { key: 'security', label: 'Security & Audit', group: 'Operations & Governance', icon: Shield, requiredPermission: 'security.read' },
+  { key: 'infrastructure', label: 'Infrastructure Health', group: 'Operations & Governance', icon: Server, requiredPermission: 'infrastructure.read' },
+  { key: 'settings', label: 'Global Settings', group: 'Operations & Governance', icon: Settings, requiredPermission: 'config.write' },
 ];
 
 const MODULE_KEYS = new Set<string>(ADMIN_MODULES.map((m) => m.key));
 
-function resolveModuleFromLocation(): AdminModuleKey {
-  const hashPath = window.location.hash.startsWith('#/') ? window.location.hash.slice(1) : '';
-  const rawPath = (hashPath || window.location.pathname).split('?')[0];
-  const match = rawPath.match(/^\/admin\/([a-z0-9-]+)\/?$/i);
-  if (match && MODULE_KEYS.has(match[1].toLowerCase())) {
-    return match[1].toLowerCase() as AdminModuleKey;
+export type ResolvedAdminRoute =
+  | { kind: 'module'; module: AdminModuleKey; path: string }
+  | { kind: 'not_found'; rawPath: string };
+
+export function resolveAdminRouteFromPath(pathname: string, hash = ''): ResolvedAdminRoute {
+  const hashPath = hash.startsWith('#/') ? hash.slice(1) : '';
+  const rawPath = (hashPath || pathname || '/admin').split('?')[0].replace(/\/+$/, '') || '/admin';
+  if (rawPath === '/admin') {
+    return { kind: 'module', module: 'dashboard', path: '/admin/dashboard' };
   }
-  return 'dashboard';
+  const match = rawPath.match(/^\/admin\/([a-z0-9-]+)(?:\/.*)?$/i);
+  if (match) {
+    const candidate = match[1].toLowerCase();
+    if (MODULE_KEYS.has(candidate)) {
+      return { kind: 'module', module: candidate as AdminModuleKey, path: rawPath };
+    }
+    return { kind: 'not_found', rawPath };
+  }
+  return { kind: 'not_found', rawPath };
+}
+
+function resolveAdminRouteFromLocation(): ResolvedAdminRoute {
+  return resolveAdminRouteFromPath(window.location.pathname, window.location.hash);
 }
 
 // Strictly in-memory token (never localStorage or sessionStorage); HttpOnly cookie handles persistence.
@@ -127,7 +143,8 @@ export const AdminConsoleApp: React.FC = () => {
     mfaEnabled?: boolean;
   } | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [activeModule, setActiveModule] = useState<AdminModuleKey>(resolveModuleFromLocation);
+  const [resolvedRoute, setResolvedRoute] = useState<ResolvedAdminRoute>(resolveAdminRouteFromLocation);
+  const activeModule: AdminModuleKey | null = resolvedRoute.kind === 'module' ? resolvedRoute.module : null;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
@@ -186,18 +203,21 @@ export const AdminConsoleApp: React.FC = () => {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
 
   const selectModule = useCallback((mod: AdminModuleKey) => {
-    setActiveModule(mod);
+    const targetPath = mod === 'dashboard' ? '/admin/dashboard' : `/admin/${mod}`;
+    setResolvedRoute({ kind: 'module', module: mod, path: targetPath });
     setMobileMenuOpen(false);
-    navigateToAppPath(mod === 'dashboard' ? '/admin/dashboard' : `/admin/${mod}`);
+    navigateToAppPath(targetPath);
   }, []);
 
   useEffect(() => {
-    const syncRoute = () => setActiveModule(resolveModuleFromLocation());
+    const syncRoute = () => setResolvedRoute(resolveAdminRouteFromLocation());
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('opm:routechange', syncRoute);
     return () => {
       window.removeEventListener('popstate', syncRoute);
       window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('opm:routechange', syncRoute);
     };
   }, []);
 
@@ -468,6 +488,12 @@ export const AdminConsoleApp: React.FC = () => {
             </button>
           </div>
 
+          {resolvedRoute.kind === 'module' && resolvedRoute.module !== 'dashboard' && (
+            <div className="mb-4 rounded border border-cyan-900/60 bg-cyan-950/40 px-3 py-2 text-xs text-cyan-200">
+              Sign in to continue directly to <strong className="font-mono text-white">{resolvedRoute.path}</strong>
+            </div>
+          )}
+
           {authError && (
             <div role="alert" className="mb-4 rounded border border-rose-800/80 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
               {authError}
@@ -720,7 +746,9 @@ export const AdminConsoleApp: React.FC = () => {
             <div className="text-xs text-slate-400">
               <span>Command Center</span>
               <span className="mx-1.5 text-slate-600">/</span>
-              <span className="font-medium text-white">{currentModuleMeta.label}</span>
+              <span className="font-medium text-white">
+                {resolvedRoute.kind === 'not_found' ? 'Route Not Found' : currentModuleMeta.label}
+              </span>
             </div>
           </div>
 
@@ -837,6 +865,66 @@ export const AdminConsoleApp: React.FC = () => {
         )}
 
         <main className="flex-1 p-4 md:p-6">
+          {resolvedRoute.kind === 'not_found' ? (
+            <div className="mx-auto max-w-lg rounded-xl border border-slate-800 bg-[#111827] p-8 text-center">
+              <div className="font-mono text-xs font-semibold uppercase tracking-widest text-[#00C2C7]">404 · Not Found</div>
+              <h1 className="mt-2 text-lg font-bold text-white">Administrative Module Not Found</h1>
+              <p className="mt-2 text-xs text-slate-400">
+                The route <span className="font-mono text-slate-200">{resolvedRoute.rawPath}</span> does not match any registered OPHIREUM Command Center module.
+              </p>
+              <div className="mt-6 flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => selectModule('dashboard')}
+                  className="rounded-lg bg-[#00C2C7] px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-[#00aeb3]"
+                >
+                  Open Executive Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectModule('communications')}
+                  className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  Open Communications Center
+                </button>
+              </div>
+            </div>
+          ) : (() => {
+            const hasModulePermission =
+              adminProfile.role === 'super_admin' ||
+              !currentModuleMeta.requiredPermission ||
+              !Array.isArray(adminProfile.permissions) ||
+              adminProfile.permissions.includes(currentModuleMeta.requiredPermission);
+
+            if (!hasModulePermission) {
+              return (
+                <div className="mx-auto max-w-lg rounded-xl border border-rose-900/60 bg-[#111827] p-8 text-center">
+                  <div className="font-mono text-xs font-semibold uppercase tracking-widest text-rose-400">403 · Access Denied</div>
+                  <h1 className="mt-2 text-lg font-bold text-white">Insufficient Administrative Privileges</h1>
+                  <p className="mt-2 text-xs text-slate-400">
+                    Your role (<span className="font-mono text-slate-200">{adminProfile.role}</span>) does not hold permission{' '}
+                    <span className="font-mono text-slate-200">{currentModuleMeta.requiredPermission}</span> required for{' '}
+                    <strong className="text-white">{currentModuleMeta.label}</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => selectModule('dashboard')}
+                    className="mt-6 rounded-lg bg-[#00C2C7] px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-[#00aeb3]"
+                  >
+                    Return to Executive Dashboard
+                  </button>
+                </div>
+              );
+            }
+            return null;
+          })()}
+
+          {resolvedRoute.kind === 'module' &&
+            (adminProfile.role === 'super_admin' ||
+              !currentModuleMeta.requiredPermission ||
+              !Array.isArray(adminProfile.permissions) ||
+              adminProfile.permissions.includes(currentModuleMeta.requiredPermission)) && (
+            <>
           {activeModule === 'dashboard' && (
             <div className="space-y-6">
               <div className="border-b border-slate-800 pb-4">
@@ -1039,10 +1127,10 @@ export const AdminConsoleApp: React.FC = () => {
           )}
 
           {activeModule === 'communications' && (
-            <CommunicationsInboxModule
-              threads={inboxThreads}
-              outboxOverview={outboxOverview}
+            <CommunicationsCenterModule
               adminFetch={adminFetch}
+              adminProfile={adminProfile}
+              outboxOverview={outboxOverview}
               onRetryOutbox={async (outboxId) => {
                 const res = await adminFetch(`/api/admin/outbox/${encodeURIComponent(outboxId)}/retry`, {
                   method: 'POST',
@@ -1054,7 +1142,6 @@ export const AdminConsoleApp: React.FC = () => {
                   setStatusBanner(res.data?.error || 'Outbox retry failed.');
                 }
               }}
-              onRefresh={refreshAllData}
               onNotify={setStatusBanner}
             />
           )}
@@ -1099,6 +1186,8 @@ export const AdminConsoleApp: React.FC = () => {
               onRefresh={refreshAllData}
               onNotify={setStatusBanner}
             />
+          )}
+            </>
           )}
         </main>
       </div>

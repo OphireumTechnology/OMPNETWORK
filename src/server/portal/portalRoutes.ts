@@ -194,6 +194,7 @@ export function createPortalRouter(options: {
 
   const isDevHelperEnabled = !isProd;
   const authLimiter = new BoundedRateLimiter(15 * 60 * 1000, 30);
+  const resendVerificationLimiter = new BoundedRateLimiter(15 * 60 * 1000, 5);
   const writeLimiter = new BoundedRateLimiter(15 * 60 * 1000, 120);
 
   function signDownloadUrlToken(fileId: string, userId: string, expUnix: number): string {
@@ -446,17 +447,35 @@ export function createPortalRouter(options: {
     });
 
     setPortalSessionCookie(res, rawSessionToken);
+    let emailDispatchStatus: 'provider_accepted' | 'queued' | 'unconfigured' | 'failed' = 'unconfigured';
     if (emailService) {
-      await emailService
+      const dispatch = await emailService
         .enqueueAndSendRegistrationVerificationEmail({
           userId: user.id,
           email: user.email,
           fullName: `${firstName} ${lastName}`.trim() || firstName,
           verificationToken,
         })
-        .catch(() => undefined);
+        .catch(() => null);
+      const status = typeof dispatch === 'string' ? dispatch : (dispatch as any)?.status;
+      if (status === 'sent' || status === 'provider_accepted' || status === 'delivered') {
+        emailDispatchStatus = 'provider_accepted';
+      } else if (status === 'pending' || status === 'retry_scheduled' || status === 'queued') {
+        emailDispatchStatus = 'queued';
+      } else if (status === 'unconfigured' || status === 'skipped_unconfigured') {
+        emailDispatchStatus = 'unconfigured';
+      } else {
+        emailDispatchStatus = 'failed';
+      }
     }
-    logStructured('info', 'portal_client_registered', { userId: user.id, mode: repo.mode });
+    logStructured('info', 'portal_client_registered', { userId: user.id, mode: repo.mode, emailDispatchStatus });
+
+    const verificationNotice =
+      emailDispatchStatus === 'provider_accepted'
+        ? 'Account created. A verification email has been accepted by our mail provider for delivery to your inbox.'
+        : emailDispatchStatus === 'queued'
+        ? 'Account created. Your verification email is queued for delivery.'
+        : 'Account created. Automated email delivery is currently unavailable on this server; contact contact@ophireummultimedia.com or use your verification code once email delivery is active.';
 
     res.status(201).json({
       success: true,
@@ -468,8 +487,8 @@ export function createPortalRouter(options: {
         accountStatus: user.accountStatus,
       },
       profile,
-      verificationNotice:
-        'Account created. Please verify your email address using the verification link sent to your inbox.',
+      emailDispatchStatus,
+      verificationNotice,
       ...(isDevHelperEnabled ? { devVerificationToken: verificationToken } : {}),
     });
   });
@@ -529,6 +548,11 @@ export function createPortalRouter(options: {
   });
 
   router.post('/auth/verify-email', async (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (!authLimiter.allow(`verify:${ip}`)) {
+      res.status(429).json({ success: false, error: 'Too many verification attempts. Please try again later.' });
+      return;
+    }
     const token = sanitizeText(req.body?.token, 200);
     if (!token) {
       res.status(400).json({ success: false, error: 'Verification token is required.' });
@@ -548,27 +572,54 @@ export function createPortalRouter(options: {
 
   router.post('/auth/resend-verification', requirePortalClient, async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
+    const ip = req.ip || 'unknown';
+    if (!resendVerificationLimiter.allow(`resend:${user.id}:${ip}`)) {
+      res.status(429).json({
+        success: false,
+        code: 'RATE_LIMITED',
+        error: 'Too many verification resend requests. Please wait 15 minutes before requesting another code.',
+      });
+      return;
+    }
     if (user.emailVerified) {
-      res.status(200).json({ success: true, message: 'Your email address is already verified.' });
+      res.status(200).json({ success: true, emailDispatchStatus: 'already_verified', message: 'Your email address is already verified.' });
       return;
     }
     const token = crypto.randomBytes(24).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     await repo.setVerificationToken(user.id, sha256Hex(token), expiresAt);
+    let emailDispatchStatus: 'provider_accepted' | 'queued' | 'unconfigured' | 'failed' = 'unconfigured';
     if (emailService) {
       const prof = await repo.getProfile(user.id).catch(() => null);
-      await emailService
+      const dispatch = await emailService
         .enqueueAndSendRegistrationVerificationEmail({
           userId: user.id,
           email: user.email,
           fullName: prof ? `${prof.firstName} ${prof.lastName}`.trim() : user.email,
           verificationToken: token,
         })
-        .catch(() => undefined);
+        .catch(() => null);
+      const status = typeof dispatch === 'string' ? dispatch : (dispatch as any)?.status;
+      if (status === 'sent' || status === 'provider_accepted' || status === 'delivered') {
+        emailDispatchStatus = 'provider_accepted';
+      } else if (status === 'pending' || status === 'retry_scheduled' || status === 'queued') {
+        emailDispatchStatus = 'queued';
+      } else if (status === 'unconfigured' || status === 'skipped_unconfigured') {
+        emailDispatchStatus = 'unconfigured';
+      } else {
+        emailDispatchStatus = 'failed';
+      }
     }
+    const message =
+      emailDispatchStatus === 'provider_accepted'
+        ? 'A new verification email has been accepted by our mail provider for delivery.'
+        : emailDispatchStatus === 'queued'
+        ? 'A new verification email has been queued for delivery.'
+        : 'A new verification code was issued, but external email delivery is currently unavailable on this server.';
     res.status(200).json({
       success: true,
-      message: 'A new verification link has been issued.',
+      emailDispatchStatus,
+      message,
       ...(isDevHelperEnabled ? { devVerificationToken: token } : {}),
     });
   });
@@ -586,30 +637,52 @@ export function createPortalRouter(options: {
     }
     const user = await repo.findUserByEmail(email);
     let devResetToken: string | undefined;
+    let emailDispatchStatus: 'provider_accepted' | 'queued' | 'unconfigured' | 'failed' = emailService?.isConfigured()
+      ? 'provider_accepted'
+      : 'unconfigured';
     if (user) {
       const token = crypto.randomBytes(24).toString('hex');
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       await repo.setResetToken(user.id, sha256Hex(token), expiresAt);
       devResetToken = token;
       if (emailService) {
-        await emailService
+        const dispatch = await emailService
           .enqueueAndSendPasswordResetEmail({
             userId: user.id,
             email: user.email,
             resetToken: token,
           })
-          .catch(() => undefined);
+          .catch(() => null);
+        const status = typeof dispatch === 'string' ? dispatch : (dispatch as any)?.status;
+        if (status === 'sent' || status === 'provider_accepted' || status === 'delivered') {
+          emailDispatchStatus = 'provider_accepted';
+        } else if (status === 'pending' || status === 'retry_scheduled' || status === 'queued') {
+          emailDispatchStatus = 'queued';
+        } else if (status === 'unconfigured' || status === 'skipped_unconfigured') {
+          emailDispatchStatus = 'unconfigured';
+        } else {
+          emailDispatchStatus = 'failed';
+        }
       }
     }
-    // Uniform response to prevent account enumeration
+    // Uniform non-enumerating response with honest email transport state
     res.status(200).json({
       success: true,
-      message: 'If an account matches that email, password recovery instructions have been issued.',
+      emailDispatchStatus,
+      message:
+        emailDispatchStatus === 'provider_accepted' || emailDispatchStatus === 'queued'
+          ? 'If an account matches that email, password recovery instructions have been queued for delivery.'
+          : 'Recovery request recorded. Automated email delivery is currently unavailable on this server; contact contact@ophireummultimedia.com if you need assistance.',
       ...(isDevHelperEnabled && devResetToken ? { devResetToken } : {}),
     });
   });
 
   router.post('/auth/reset-password', async (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (!authLimiter.allow(`reset:${ip}`)) {
+      res.status(429).json({ success: false, error: 'Too many password reset attempts. Please try again later.' });
+      return;
+    }
     const token = sanitizeText(req.body?.token, 200);
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (!token || newPassword.length < 8 || newPassword.length > 128) {

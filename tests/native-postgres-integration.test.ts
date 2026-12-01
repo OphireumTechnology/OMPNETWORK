@@ -582,7 +582,7 @@ describe('Native Railway PostgreSQL 16 Full-Stack Integration (Phases 48–63)',
       assert.ok(typeof verBody.buildTimestamp === 'string' && verBody.buildTimestamp.length > 0);
       assert.ok(typeof verBody.deploymentEnvironment === 'string');
       assert.equal(verBody.databaseAdapter, 'postgres');
-      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_013');
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_014');
       assert.equal(verBody.migrationsComplete, true);
       assert.deepEqual(verBody.missingMigrations, []);
       assert.equal(verBody.aiGovernanceStorage, 'postgres_durable');

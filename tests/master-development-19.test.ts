@@ -367,7 +367,7 @@ describe('MASTER DEVELOPMENT 19.0 — Reconciliation, Evidence-Driven AI, Orches
         migrationCompatibilityStatus: string;
       };
       assert.equal(verBody.migrationsComplete, true);
-      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_013');
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_014');
 
       // 2. Unauthenticated CRM access rejected with 401
       const unauthCrm = await fetch(`${srv.baseUrl}/api/admin/crm/leads`);

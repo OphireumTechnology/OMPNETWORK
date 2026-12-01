@@ -89,6 +89,8 @@ import { AdminIdentityService } from './services/adminIdentityService';
 import { CatalogPimService } from './services/catalogPimService';
 import { CmsService } from './services/cmsService';
 import { CommunicationsInboxService } from './services/communicationsService';
+import { UnifiedCommunicationsService } from './services/unifiedCommunicationsService';
+import { createCommunicationsRouter } from './routes/communicationsRoutes';
 import { EnterpriseOpsService } from './services/enterpriseOpsService';
 import { createEnterpriseAdminRouter } from './routes/enterpriseAdminRoutes';
 import { verifyTotpCode } from './auth';
@@ -112,7 +114,7 @@ const APP_STARTED_AT = Date.now();
 const APP_VERSION = process.env.APP_VERSION || process.env.npm_package_version || '1.0.0-rc.2';
 const BUILD_COMMIT_SHA = (process.env.GITHUB_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || 'local-dev').slice(0, 12);
 const BUILD_TIMESTAMP = process.env.BUILD_TIMESTAMP || new Date(APP_STARTED_AT).toISOString();
-const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013'] as const;
+const REQUIRED_MIGRATION_VERSIONS = ['000', '001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014'] as const;
 
 const CATALOG_SUMMARY_FOR_AI = CATALOG_CATEGORIES.filter((c) => c.id !== 'all')
   .map((cat) => {
@@ -256,6 +258,7 @@ export function createApp(deps: AppDependencies = {}): {
   innovationAgentService: InnovationAgentService;
   aiGovernance: AiProviderGovernanceService;
   crmService: EnterpriseCrmService;
+  unifiedCommunicationsService: UnifiedCommunicationsService;
   commandCenterService: AiWorkforceCommandCenterService;
   attachLiveVoice: (httpServer: HttpServer) => { close: () => Promise<void> };
   runtimeLifecycle: RuntimeLifecycleState;
@@ -715,7 +718,7 @@ export function createApp(deps: AppDependencies = {}): {
           missingMigrations: missing,
           status:
             missing.length === 0
-              ? 'compatible_migrations_000_to_013'
+              ? 'compatible_migrations_000_to_014'
               : `incomplete_missing_migrations_${missing.join('_')}`,
         };
       } catch {
@@ -781,9 +784,9 @@ export function createApp(deps: AppDependencies = {}): {
         const latest = appliedMigrations[appliedMigrations.length - 1];
         if (migrationsComplete) {
           migrationCompatibilityStatus =
-            latest && latest > '013'
-              ? `compatible_migrations_000_to_013_plus_${latest}`
-              : 'compatible_migrations_000_to_013';
+            latest && latest > '014'
+              ? `compatible_migrations_000_to_014_plus_${latest}`
+              : 'compatible_migrations_000_to_014';
         } else {
           migrationCompatibilityStatus = `incomplete_missing_migrations_${missingMigrations.join('_')}`;
         }
@@ -2570,7 +2573,20 @@ Tone & Voice Rules:
     }
   });
 
-  // Signed Resend Transactional Email Delivery Webhook (Svix v1 + HMAC-SHA256 + deduplication)
+  const crmService = new EnterpriseCrmService({
+    pgPool: sharedPgPool || undefined,
+  });
+
+  const unifiedCommunicationsService = new UnifiedCommunicationsService({
+    pgPool: sharedPgPool || undefined,
+    emailService,
+    crmService,
+    portalRepo,
+    aiGovernance,
+    ai,
+  });
+
+  // Signed Resend Unified Webhook (Handles BOTH Outbound Delivery Events AND Inbound `email.received`)
   app.post('/api/webhooks/resend', async (req: Request & { rawBody?: string }, res: Response) => {
     const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
@@ -2594,6 +2610,51 @@ Tone & Voice Rules:
       res.status(401).json({ success: false, error: verification.reason || 'Invalid webhook signature.' });
       return;
     }
+
+    const eventType = String(req.body?.type || '').trim().toLowerCase();
+    const dedupeKey =
+      verification.eventDedupeKey ||
+      `resend:${eventType}:${String(req.body?.data?.email_id || req.body?.data?.id || crypto.createHash('sha256').update(rawBody).digest('hex'))}`;
+
+    if (eventType === 'email.received') {
+      if (process.env.EMAIL_INBOUND_ENABLED === 'false') {
+        res.status(200).json({ success: true, ignored: true, reason: 'EMAIL_INBOUND_ENABLED is false.' });
+        return;
+      }
+      const data = req.body?.data || {};
+      const fromRaw = String(data.from || '');
+      if (!fromRaw || !fromRaw.includes('@')) {
+        res.status(400).json({ success: false, error: 'Inbound email.received payload missing valid sender.' });
+        return;
+      }
+      const inboundResult = await unifiedCommunicationsService.processResendInboundWebhook({
+        dedupeKey,
+        emailId: typeof data.email_id === 'string' ? data.email_id : typeof data.id === 'string' ? data.id : undefined,
+        from: fromRaw,
+        to: data.to || ['contact@ophireummultimedia.com'],
+        cc: Array.isArray(data.cc) ? data.cc : [],
+        subject: String(data.subject || '(No Subject)'),
+        html: typeof data.html === 'string' ? data.html : '',
+        text: typeof data.text === 'string' ? data.text : '',
+        messageIdHeader: typeof data.message_id === 'string' ? data.message_id : undefined,
+        inReplyTo: typeof data.in_reply_to === 'string' ? data.in_reply_to : undefined,
+        references: Array.isArray(data.references) ? data.references : undefined,
+        headers: typeof data.headers === 'object' && data.headers ? data.headers : {},
+        attachments: Array.isArray(data.attachments) ? data.attachments : [],
+      });
+      res.status(200).json({
+        success: true,
+        eventType: 'email.received',
+        deduplicated: inboundResult.duplicate,
+        threadId: inboundResult.thread?.id,
+        threadCode: inboundResult.thread?.threadCode,
+        messageId: inboundResult.message?.id,
+        autoReplySent: inboundResult.autoReplySent,
+        hydratedFromReceivingApi: inboundResult.hydratedFromReceivingApi,
+      });
+      return;
+    }
+
     if (verification.eventDedupeKey && processedResendWebhookIds.has(verification.eventDedupeKey)) {
       res.status(200).json({ success: true, deduplicated: true, updated: false });
       return;
@@ -2602,16 +2663,36 @@ Tone & Voice Rules:
       if (processedResendWebhookIds.size >= 5000) processedResendWebhookIds.clear();
       processedResendWebhookIds.add(verification.eventDedupeKey);
     }
+
     const outcome = await emailService.processResendWebhookEvent(req.body || {});
-    res.status(200).json({ success: true, deduplicated: false, ...outcome });
+    const data = req.body?.data || {};
+    const providerMessageId = String(data.email_id || data.id || req.body?.email_id || '').trim();
+    const recipient = Array.isArray(data.to) ? String(data.to[0] || '') : String(data.to || '');
+    const reason = String(data.bounce?.message || data.reason || data.error?.message || '');
+    const unifiedOutcome = providerMessageId
+      ? await unifiedCommunicationsService
+          .recordDeliveryWebhookEvent({
+            dedupeKey,
+            eventType: eventType || 'email.unknown',
+            providerMessageId,
+            recipientEmail: recipient,
+            reason,
+            payloadSummary: { eventType, providerMessageId },
+          })
+          .catch(() => null)
+      : null;
+
+    res.status(200).json({
+      success: true,
+      deduplicated: Boolean(unifiedOutcome?.duplicate && !outcome.updated),
+      ...outcome,
+      unifiedUpdatedMessageId: unifiedOutcome?.updatedMessageId || null,
+    });
   });
 
   // -----------------------------------------------------------------------
   // 6B. CLIENT PORTAL, ADMIN COMMAND CENTER, AI WORKFORCE & LEGAL ROUTERS
   // -----------------------------------------------------------------------
-  const crmService = new EnterpriseCrmService({
-    pgPool: sharedPgPool || undefined,
-  });
 
   let studioStorageVerifier: StudioStorageObjectVerifier | null = null;
   if (deps.studioStorageVerifier !== undefined) {
@@ -2670,7 +2751,7 @@ Tone & Voice Rules:
     })
   );
 
-  // Signed Resend Inbound Corporate Email Webhook (Phase 26.0)
+  // Signed Resend Inbound Corporate Email Webhook (Legacy compatibility + Unified Communications Sync)
   app.post('/api/webhooks/resend/inbound', async (req: Request & { rawBody?: string }, res: Response) => {
     const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
@@ -2711,6 +2792,26 @@ Tone & Voice Rules:
       headers: typeof data.headers === 'object' && data.headers ? data.headers : {},
       attachments: Array.isArray(data.attachments) ? data.attachments : [],
     });
+
+    const dedupeKey =
+      verification.eventDedupeKey ||
+      `resend-inbound:${String(data.email_id || data.messageId || crypto.createHash('sha256').update(rawBody).digest('hex'))}`;
+    await unifiedCommunicationsService
+      .processResendInboundWebhook({
+        dedupeKey,
+        emailId: data.email_id || data.messageId,
+        from: fromRaw,
+        to: data.to || ['contact@ophireummultimedia.com'],
+        cc: Array.isArray(data.cc) ? data.cc : [],
+        subject: String(data.subject || '(No Subject)'),
+        html: String(data.html || data.htmlBody || ''),
+        text: String(data.text || data.textBody || ''),
+        inReplyTo: data.in_reply_to || data.inReplyTo,
+        headers: typeof data.headers === 'object' && data.headers ? data.headers : {},
+        attachments: Array.isArray(data.attachments) ? data.attachments : [],
+      })
+      .catch(() => undefined);
+
     res.status(200).json({
       success: true,
       threadId: ingested.thread.id,
@@ -2719,6 +2820,14 @@ Tone & Voice Rules:
       loopSuppressed: ingested.loopSuppressed,
     });
   });
+
+  app.use(
+    '/api/admin/communications',
+    createCommunicationsRouter({
+      adminAuth: authService,
+      service: unifiedCommunicationsService,
+    })
+  );
 
   app.use(
     '/api/admin',
@@ -2969,6 +3078,7 @@ Tone & Voice Rules:
     innovationAgentService,
     aiGovernance,
     crmService,
+    unifiedCommunicationsService,
     commandCenterService,
     attachLiveVoice,
     runtimeLifecycle,

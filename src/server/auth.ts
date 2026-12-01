@@ -34,6 +34,16 @@ export type AdminPermission =
   | 'ai.execute'
   | 'ai.approve'
   | 'ai.knowledge.write'
+  | 'communications.read'
+  | 'communications.draft'
+  | 'communications.send'
+  | 'communications.assign'
+  | 'communications.templates.write'
+  | 'communications.templates.approve'
+  | 'communications.settings.write'
+  | 'communications.retry'
+  | 'communications.audit.read'
+  | 'communications.mailboxes.manage'
   | 'communications.write'
   | 'security.read'
   | 'audit.read'
@@ -73,6 +83,16 @@ const ALL_PERMISSIONS: AdminPermission[] = [
   'ai.execute',
   'ai.approve',
   'ai.knowledge.write',
+  'communications.read',
+  'communications.draft',
+  'communications.send',
+  'communications.assign',
+  'communications.templates.write',
+  'communications.templates.approve',
+  'communications.settings.write',
+  'communications.retry',
+  'communications.audit.read',
+  'communications.mailboxes.manage',
   'communications.write',
   'security.read',
   'audit.read',
@@ -87,7 +107,9 @@ const ALL_PERMISSIONS: AdminPermission[] = [
 
 export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> = {
   super_admin: new Set(ALL_PERMISSIONS),
-  admin: new Set(ALL_PERMISSIONS.filter((p) => p !== 'staff.manage')),
+  admin: new Set(
+    ALL_PERMISSIONS.filter((p) => p !== 'staff.manage' && p !== 'communications.mailboxes.manage')
+  ),
   operations_manager: new Set<AdminPermission>([
     'dashboard.read',
     'analytics.read',
@@ -111,6 +133,14 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'ai.execute',
     'ai.approve',
     'ai.emergency_stop',
+    'communications.read',
+    'communications.draft',
+    'communications.send',
+    'communications.assign',
+    'communications.templates.write',
+    'communications.templates.approve',
+    'communications.retry',
+    'communications.audit.read',
     'communications.write',
     'infrastructure.read',
   ]),
@@ -128,6 +158,9 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'subscriptions.write',
     'credits.write',
     'promotions.write',
+    'communications.read',
+    'communications.draft',
+    'communications.audit.read',
     'audit.read',
   ]),
   sales_officer: new Set<AdminPermission>([
@@ -144,6 +177,10 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'promotions.write',
     'ai.read',
     'ai.execute',
+    'communications.read',
+    'communications.draft',
+    'communications.send',
+    'communications.assign',
   ]),
   project_manager: new Set<AdminPermission>([
     'dashboard.read',
@@ -156,6 +193,9 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'support.write',
     'ai.read',
     'ai.execute',
+    'communications.read',
+    'communications.draft',
+    'communications.send',
   ]),
   developer: new Set<AdminPermission>([
     'dashboard.read',
@@ -179,6 +219,10 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'support.write',
     'ai.read',
     'ai.execute',
+    'communications.read',
+    'communications.draft',
+    'communications.send',
+    'communications.assign',
     'communications.write',
   ]),
   auditor: new Set<AdminPermission>([
@@ -194,6 +238,8 @@ export const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<AdminPermission>> =
     'projects.read',
     'support.read',
     'ai.read',
+    'communications.read',
+    'communications.audit.read',
     'security.read',
     'infrastructure.read',
     'audit.read',

@@ -62,7 +62,8 @@ test('Master Development 23.0–35.0: Full Enterprise Admin Command Center on re
   const fakeEmailTransport: EmailTransport = {
     isConfigured: true,
     async send(msg) {
-      sentEmails.push({ to: msg.to, subject: msg.subject, text: msg.text });
+      const toStr = Array.isArray(msg.to) ? msg.to.join(', ') : msg.to;
+      sentEmails.push({ to: toStr, subject: msg.subject, text: msg.text });
       return { status: 'sent', providerReference: `resend_test_${sentEmails.length}` };
     },
   };
@@ -116,7 +117,7 @@ test('Master Development 23.0–35.0: Full Enterprise Admin Command Center on re
       assert.equal(verRes.status, 200);
       const verBody = (await verRes.json()) as any;
       assert.equal(verBody.migrationsComplete, true);
-      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_013');
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_014');
 
       // =====================================================================
       // PHASE 23: Exact password semantics, bootstrap login, persistent DB admin,

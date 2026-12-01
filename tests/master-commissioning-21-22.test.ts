@@ -496,7 +496,7 @@ test('Phase 22: Migration 012 + Autonomous AI Workforce Command Center 22.0 full
       assert.equal(verRes.status, 200);
       const verBody = (await verRes.json()) as any;
       assert.equal(verBody.migrationsComplete, true);
-      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_013');
+      assert.equal(verBody.migrationCompatibilityStatus, 'compatible_migrations_000_to_014');
 
       // 2. Unauthenticated Command Center access rejected (401)
       const unauth = await fetch(`${srv.baseUrl}/api/ai/command-center/overview`);

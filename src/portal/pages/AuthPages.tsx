@@ -434,7 +434,7 @@ export const PortalVerifyEmailPage: React.FC = () => {
             <Mail className="w-4 h-4" />
             <span>{busy ? 'Verifying...' : 'Verify Email'}</span>
           </button>
-          <div className="flex items-center justify-between pt-2 text-xs">
+          <div className="flex items-center justify-between pt-2 text-xs gap-2">
             {user ? (
               <button
                 type="button"
@@ -450,11 +450,16 @@ export const PortalVerifyEmailPage: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate(user ? '/portal/dashboard' : '/portal/login')}
-              className="text-[#475569] hover:text-[#0F1D36] cursor-pointer"
+              className="text-[#475569] hover:text-[#0F1D36] cursor-pointer text-right"
             >
-              {user ? 'Skip for now →' : 'Back to Sign In'}
+              {user ? 'Continue with unverified access →' : 'Back to Sign In'}
             </button>
           </div>
+          {user && (
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              Verified email ownership is required for full account security and official correspondence notifications. Verification links expire after 24 hours and are single-use.
+            </p>
+          )}
         </form>
       )}
     </AuthShell>
@@ -462,27 +467,33 @@ export const PortalVerifyEmailPage: React.FC = () => {
 };
 
 export const PortalForgotPasswordPage: React.FC = () => {
-  const { navigate } = usePortalRouter();
-  const [step, setStep] = useState<'request' | 'reset' | 'done'>('request');
+  const { navigate, query } = usePortalRouter();
+  const initialToken = (query.get('token') || '').trim();
+  const [step, setStep] = useState<'request' | 'reset' | 'done'>(initialToken ? 'reset' : 'request');
   const [email, setEmail] = useState('');
-  const [token, setToken] = useState('');
+  const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState('');
   const [devNotice, setDevNotice] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setDispatchNotice('');
     setBusy(true);
     try {
-      const res = await portalRequest<{ message: string; devResetToken?: string }>(
+      const res = await portalRequest<{ message: string; emailDispatchStatus?: string; devResetToken?: string }>(
         '/auth/forgot-password',
         { method: 'POST', body: { email }, skipAuth: true }
       );
       if (res.devResetToken) {
         setToken(res.devResetToken);
         setDevNotice(true);
+      }
+      if (res.message) {
+        setDispatchNotice(res.message);
       }
       setStep('reset');
     } catch (err: any) {
@@ -546,6 +557,11 @@ export const PortalForgotPasswordPage: React.FC = () => {
 
       {step === 'reset' && (
         <form onSubmit={handleReset} className="space-y-4">
+          {dispatchNotice && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-[#334155]">
+              {dispatchNotice}
+            </div>
+          )}
           {devNotice && (
             <div className="p-3 rounded-lg bg-[#FFFBEB] border border-[#E7D8B1] text-xs text-[#785315]">
               Preview environment notice: your recovery token has been prefilled below for verification.
