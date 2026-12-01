@@ -1,3 +1,4 @@
+import { asyncRoute } from './asyncRoute';
 import crypto from 'crypto';
 import express, { Request, Response, NextFunction, Express } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -687,7 +688,7 @@ export function createApp(deps: AppDependencies = {}): {
   });
 
   // Readiness probe: returns HTTP 503 whenever draining or mandatory database dependency is unavailable
-  app.get('/api/ready', async (req: Request & { correlationId?: string }, res: Response) => {
+  app.get('/api/ready', asyncRoute(async (req: Request & { correlationId?: string }, res: Response) => {
     const dbPing = await db.ping();
     let migrationCheck: {
       verified: boolean;
@@ -764,9 +765,9 @@ export function createApp(deps: AppDependencies = {}): {
         circuitBreakers: circuitBreakers.snapshotAll(),
       },
     });
-  });
+  }));
 
-  app.get('/api/version', async (_req: Request, res: Response) => {
+  app.get('/api/version', asyncRoute(async (_req: Request, res: Response) => {
     let migrationCompatibilityStatus: string;
     let appliedMigrations: string[] = [];
     let missingMigrations: string[] = [];
@@ -822,9 +823,9 @@ export function createApp(deps: AppDependencies = {}): {
       uptimeSeconds: Math.floor((Date.now() - APP_STARTED_AT) / 1000),
       timestamp: new Date().toISOString(),
     });
-  });
+  }));
 
-  app.get('/api/catalog', async (req: Request, res: Response) => {
+  app.get('/api/catalog', asyncRoute(async (req: Request, res: Response) => {
     const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
     const isAuthenticatedClient = Boolean(req.headers.authorization || (req.headers.cookie || '').includes('ophireum_portal_session'));
     const catalog = await catalogPimService.getPublicCatalog({ isAuthenticatedClient, categoryId });
@@ -841,17 +842,17 @@ export function createApp(deps: AppDependencies = {}): {
         emergingTechFeasibility: EMERGING_TECH_FEASIBILITY_NOTICE,
       },
     });
-  });
+  }));
 
-  app.get('/api/cms/published', async (_req: Request, res: Response) => {
+  app.get('/api/cms/published', asyncRoute(async (_req: Request, res: Response) => {
     const entries = await cmsService.getPublishedContent();
     res.json({ success: true, entries });
-  });
+  }));
 
   // -----------------------------------------------------------------------
   // 3. ADMIN AUTHENTICATION & AUTHORIZED GOVERNANCE ENDPOINTS (BLOCK 2 + PHASE 23.0)
   // -----------------------------------------------------------------------
-  app.post('/api/admin/auth/login', async (req: Request & { correlationId?: string }, res: Response) => {
+  app.post('/api/admin/auth/login', asyncRoute(async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
     const rateCheck = await adminLoginLimiter.checkDistributed(clientIp);
     if (!rateCheck.allowed) {
@@ -1035,7 +1036,7 @@ export function createApp(deps: AppDependencies = {}): {
         mfaEnabled,
       },
     });
-  });
+  }));
 
   app.get(
     '/api/admin/auth/session',
@@ -1057,7 +1058,7 @@ export function createApp(deps: AppDependencies = {}): {
   app.get(
     '/api/inquiries',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const { limit, offset } = parsePagination(req);
         const result = await db.listSolutionRequests({ limit, offset });
@@ -1082,13 +1083,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   app.get(
     '/api/admin/solution-requests',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const { limit, offset } = parsePagination(req);
         const status = typeof req.query.status === 'string' ? req.query.status : undefined;
@@ -1113,13 +1114,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   app.get(
     '/api/admin/appointments',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const { limit, offset } = parsePagination(req);
         const result = await db.listAppointments({ limit, offset });
@@ -1144,13 +1145,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   app.patch(
     '/api/admin/appointments/:referenceCode',
     authService.requirePermission('appointments.write'),
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const referenceCode = sanitizePlainText(req.params.referenceCode, 60);
         const existing = await db.getAppointmentByReference(referenceCode);
@@ -1206,13 +1207,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   app.get(
     '/api/admin/audit-logs',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const { limit, offset } = parsePagination(req);
         const result = await db.listAuditLogs({ limit, offset });
@@ -1226,7 +1227,7 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   // -----------------------------------------------------------------------
@@ -1234,7 +1235,7 @@ export function createApp(deps: AppDependencies = {}): {
   // -----------------------------------------------------------------------
   app.post(
     '/api/inquiries',
-    async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
       try {
         const clientIp = getClientIp(req);
         const rateCheck = await inquiryLimiter.checkDistributed(clientIp);
@@ -1376,13 +1377,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   // -----------------------------------------------------------------------
   // 5. SERVER-SIDE CONSULTATION AVAILABILITY & SCHEDULING (BLOCK 7)
   // -----------------------------------------------------------------------
-  app.get('/api/appointments/availability', async (req: Request, res: Response, next: NextFunction) => {
+  app.get('/api/appointments/availability', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const dateStr = typeof req.query.date === 'string' ? req.query.date.trim() : '';
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
@@ -1402,11 +1403,11 @@ export function createApp(deps: AppDependencies = {}): {
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
   app.post(
     '/api/appointments',
-    async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
       try {
         const clientIp = getClientIp(req);
         const rateCheck = await inquiryLimiter.checkDistributed(clientIp);
@@ -1548,12 +1549,12 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   app.patch(
     '/api/appointments/:referenceCode',
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const clientIp = getClientIp(req);
         const rateCheck = await inquiryLimiter.checkDistributed(`apt-patch:${clientIp}`);
@@ -1693,13 +1694,13 @@ export function createApp(deps: AppDependencies = {}): {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   // -----------------------------------------------------------------------
   // 6. HARDENED AI SOLUTIONS CONSULTANT, PERSISTENT CONVERSATIONS & VOICE (PHASES 21–23)
   // -----------------------------------------------------------------------
-  app.post('/api/consultant/chat', async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+  app.post('/api/consultant/chat', asyncRoute(async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
     try {
       const clientIp = getClientIp(req);
       const rateCheck = await aiLimiter.checkDistributed(clientIp);
@@ -2031,9 +2032,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/voice/session', async (req: Request, res: Response, next: NextFunction) => {
+  app.post('/api/voice/session', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const language = typeof req.body?.language === 'string' ? req.body.language.slice(0, 16) : 'en-US';
       const existingId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim().slice(0, 80) : undefined;
@@ -2075,9 +2076,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.get('/api/consultant/session/:sessionId', async (req: Request, res: Response, next: NextFunction) => {
+  app.get('/api/consultant/session/:sessionId', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sid = sanitizePlainText(req.params.sessionId, 80);
       const { access } = await resolveConversationAccess(req);
@@ -2105,9 +2106,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.delete('/api/consultant/session/:sessionId', async (req: Request, res: Response, next: NextFunction) => {
+  app.delete('/api/consultant/session/:sessionId', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sid = sanitizePlainText(req.params.sessionId, 80);
       const { access } = await resolveConversationAccess(req);
@@ -2120,9 +2121,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/consultant/session/:sessionId/consent', async (req: Request, res: Response, next: NextFunction) => {
+  app.post('/api/consultant/session/:sessionId/consent', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sid = sanitizePlainText(req.params.sessionId, 80);
       const consentType = sanitizePlainText(req.body?.consentType, 40) as
@@ -2152,9 +2153,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.get('/api/consultant/session/:sessionId/export', async (req: Request, res: Response, next: NextFunction) => {
+  app.get('/api/consultant/session/:sessionId/export', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sid = sanitizePlainText(req.params.sessionId, 80);
       if (!conversationStore.exportConversationData) {
@@ -2171,9 +2172,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/consultant/session/:sessionId/checkpoint', async (req: Request, res: Response, next: NextFunction) => {
+  app.post('/api/consultant/session/:sessionId/checkpoint', asyncRoute(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sid = sanitizePlainText(req.params.sessionId, 80);
       const { access, customerUser, isAdmin } = await resolveConversationAccess(req);
@@ -2199,9 +2200,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/consultant/tools/execute', async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+  app.post('/api/consultant/tools/execute', asyncRoute(async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
     try {
       const toolName = sanitizePlainText(req.body?.toolName, 60);
       const args = (req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}) as Record<string, unknown>;
@@ -2242,9 +2243,9 @@ CONSULTATION BEHAVIOR:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/voice/process', async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+  app.post('/api/voice/process', asyncRoute(async (req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
     try {
       const clientIp = getClientIp(req);
       const rateCheck = await aiLimiter.checkDistributed(clientIp);
@@ -2471,9 +2472,9 @@ Tone & Voice Rules:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.post('/api/voice/transcribe', async (req: Request & { correlationId?: string }, res: Response) => {
+  app.post('/api/voice/transcribe', asyncRoute(async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
     const rateCheck = await aiLimiter.checkDistributed(clientIp);
     if (!rateCheck.allowed) {
@@ -2548,10 +2549,10 @@ Tone & Voice Rules:
       });
       res.status(500).json({ error: 'Transcription failed' });
     }
-  });
+  }));
 
   // Text-to-Speech via Gemini TTS (returns 503 honestly if GEMINI_API_KEY is unconfigured)
-  app.post('/api/voice/speak', async (req: Request & { correlationId?: string }, res: Response) => {
+  app.post('/api/voice/speak', asyncRoute(async (req: Request & { correlationId?: string }, res: Response) => {
     const clientIp = getClientIp(req);
     const ttsRateCheck = await aiLimiter.checkDistributed(clientIp);
     if (!ttsRateCheck.allowed) {
@@ -2633,7 +2634,7 @@ Tone & Voice Rules:
       });
       res.status(500).json({ error: 'Speech synthesis failed' });
     }
-  });
+  }));
 
   const crmService = new EnterpriseCrmService({
     pgPool: sharedPgPool || undefined,
@@ -2649,7 +2650,7 @@ Tone & Voice Rules:
   });
 
   // Signed Resend Unified Webhook (Handles BOTH Outbound Delivery Events AND Inbound `email.received`)
-  app.post('/api/webhooks/resend', async (req: Request & { rawBody?: string }, res: Response) => {
+  app.post('/api/webhooks/resend', asyncRoute(async (req: Request & { rawBody?: string }, res: Response) => {
     const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
       res.status(503).json({
@@ -2750,7 +2751,7 @@ Tone & Voice Rules:
       ...outcome,
       unifiedUpdatedMessageId: unifiedOutcome?.updatedMessageId || null,
     });
-  });
+  }));
 
   // -----------------------------------------------------------------------
   // 6B. CLIENT PORTAL, ADMIN COMMAND CENTER, AI WORKFORCE & LEGAL ROUTERS
@@ -2814,7 +2815,7 @@ Tone & Voice Rules:
   );
 
   // Signed Resend Inbound Corporate Email Webhook (Legacy compatibility + Unified Communications Sync)
-  app.post('/api/webhooks/resend/inbound', async (req: Request & { rawBody?: string }, res: Response) => {
+  app.post('/api/webhooks/resend/inbound', asyncRoute(async (req: Request & { rawBody?: string }, res: Response) => {
     const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
       res.status(503).json({
@@ -2881,7 +2882,7 @@ Tone & Voice Rules:
       messageId: ingested.message.id,
       loopSuppressed: ingested.loopSuppressed,
     });
-  });
+  }));
 
   app.use(
     '/api/admin/communications',
@@ -2939,7 +2940,7 @@ Tone & Voice Rules:
   );
 
   // Phase 58 + Master Recovery 17.0 Phase 11: Durable Multi-Replica AI Provider Reliability & Cost Governance Endpoints
-  app.get('/api/admin/ai/governance', authService.requireAdmin, async (_req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+  app.get('/api/admin/ai/governance', authService.requireAdmin, asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
     try {
       const governance = await aiGovernance.getDurableSnapshot();
       res.json({
@@ -2949,9 +2950,9 @@ Tone & Voice Rules:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
-  app.patch('/api/admin/ai/governance', authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+  app.patch('/api/admin/ai/governance', authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
     try {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'operations_manager'].includes(role)) {
@@ -3023,7 +3024,7 @@ Tone & Voice Rules:
     } catch (err) {
       next(err);
     }
-  });
+  }));
 
   app.use('/api/legal', createLegalRouter(portalRepo));
 
@@ -3043,7 +3044,12 @@ Tone & Voice Rules:
   // -----------------------------------------------------------------------
   // 7. SAFE CENTRALIZED ERROR HANDLER (Never leak stack traces to clients)
   // -----------------------------------------------------------------------
-  app.use((err: any, req: Request & { correlationId?: string }, res: Response, _next: NextFunction) => {
+  app.use((err: any, req: Request & { correlationId?: string }, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
     if (err instanceof DatabaseUnavailableError) {
       logStructured('error', 'database_unavailable_error', {
         correlationId: req.correlationId,

@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 /**
  * OPHIREUM NETWORK — Enterprise Admin Command Center Routes (Master Development 23.0–35.0)
  *
@@ -87,7 +88,7 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
   // PHASE 23.0 — ADMIN IDENTITY, INVITATIONS, PASSWORD RECOVERY & SESSIONS
   // =========================================================================
 
-  router.get('/auth/me', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/auth/me', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const admin = req.adminUser!;
     const permissions = Array.from(ROLE_PERMISSIONS[admin.role] || []);
     const [sessions, notifications, bootstrapDisabled] = await Promise.all([
@@ -109,9 +110,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       unreadNotificationCount: notifications.length,
       bootstrapDisabled,
     });
-  });
+  }));
 
-  router.post('/auth/forgot-password', async (req: Request, res: Response) => {
+  router.post('/auth/forgot-password', asyncRoute(async (req: Request, res: Response) => {
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     if (!isValidEmail(email)) {
       res.status(400).json({ success: false, error: 'Enter a valid email address.' });
@@ -132,9 +133,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       message: 'If an active administrator account matches that email, password recovery instructions have been queued.',
       ...(isDevHelperEnabled && created ? { devResetToken: created.rawToken } : {}),
     });
-  });
+  }));
 
-  router.post('/auth/reset-password', async (req: Request, res: Response) => {
+  router.post('/auth/reset-password', asyncRoute(async (req: Request, res: Response) => {
     const token = sanitizePlainText(req.body?.token, 200);
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (!token || newPassword.length < 12 || newPassword.length > 128) {
@@ -163,9 +164,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       success: true,
       message: 'Administrator password updated and all previous sessions revoked. Please sign in again.',
     });
-  });
+  }));
 
-  router.post('/auth/accept-invite', async (req: Request, res: Response) => {
+  router.post('/auth/accept-invite', asyncRoute(async (req: Request, res: Response) => {
     const token = sanitizePlainText(req.body?.token, 200);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!token || password.length < 12 || password.length > 128) {
@@ -191,9 +192,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       })
       .catch(() => undefined);
     res.status(201).json({ success: true, account });
-  });
+  }));
 
-  router.post('/auth/change-password', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/auth/change-password', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (!currentPassword || newPassword.length < 12 || newPassword.length > 128) {
@@ -214,15 +215,15 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, 'admin_password_changed', 'admin_identity_credentials', req.adminUser!.id);
     res.json({ success: true, message: 'Password changed successfully.' });
-  });
+  }));
 
-  router.get('/auth/sessions', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/auth/sessions', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const scopeAll = req.query.scope === 'all' && ROLE_PERMISSIONS[req.adminUser!.role]?.has('security.read');
     const sessions = await deps.adminIdentityService.listActiveSessions(scopeAll ? undefined : req.adminUser!.id);
     res.json({ success: true, total: sessions.length, sessions });
-  });
+  }));
 
-  router.delete('/auth/sessions/:jti', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.delete('/auth/sessions/:jti', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const jti = sanitizePlainText(req.params.jti, 120);
     const sessions = await deps.adminIdentityService.listActiveSessions();
     const target = sessions.find((s) => s.jti === jti);
@@ -234,9 +235,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     const revoked = await deps.adminIdentityService.revokeSession(jti, req.adminUser!.email, 'admin_revoked');
     await audit(req, 'admin_session_revoked', 'admin_sessions', jti, { targetAdminId: target?.adminId });
     res.json({ success: true, revoked });
-  });
+  }));
 
-  router.post('/auth/sessions/revoke-all', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/auth/sessions/revoke-all', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const requestedAdminId = sanitizePlainText(req.body?.adminId, 120) || req.adminUser!.id;
     const canManageAny = ROLE_PERMISSIONS[req.adminUser!.role]?.has('staff.manage');
     if (requestedAdminId !== req.adminUser!.id && !canManageAny) {
@@ -250,18 +251,18 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     );
     await audit(req, 'admin_sessions_revoked_all', 'admin_sessions', requestedAdminId, { revokedCount: count });
     res.json({ success: true, revokedCount: count });
-  });
+  }));
 
-  router.get('/identity/accounts', deps.authService.requirePermission('staff.manage'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/identity/accounts', deps.authService.requirePermission('staff.manage'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const [accounts, invitations, bootstrapDisabled] = await Promise.all([
       deps.adminIdentityService.listAdminAccounts(),
       deps.adminIdentityService.listInvitations(),
       deps.adminIdentityService.isBootstrapDisabled(),
     ]);
     res.json({ success: true, accounts, invitations, bootstrapDisabled });
-  });
+  }));
 
-  router.post('/identity/accounts', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/identity/accounts', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const fullName = sanitizePlainText(req.body?.fullName, 140);
     const role = sanitizePlainText(req.body?.role, 40) as AdminRole;
@@ -284,9 +285,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     });
     await audit(req, 'admin_account_provisioned', 'admin_users', account.id, { email: account.email, role: account.role });
     res.status(201).json({ success: true, account });
-  });
+  }));
 
-  router.patch('/identity/accounts/:adminId', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/identity/accounts/:adminId', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const adminId = sanitizePlainText(req.params.adminId, 80);
     const role = req.body?.role ? (sanitizePlainText(req.body.role, 40) as AdminRole) : undefined;
     if (role && !VALID_ADMIN_ROLES.includes(role)) {
@@ -308,9 +309,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       unlocked: Boolean(req.body?.unlock),
     });
     res.json({ success: true, account: updated });
-  });
+  }));
 
-  router.post('/identity/invitations', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/identity/invitations', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const fullName = sanitizePlainText(req.body?.fullName, 140);
     const role = sanitizePlainText(req.body?.role, 40) as AdminRole;
@@ -347,9 +348,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       emailDeliveryState: mapOutboxToTruthfulDeliveryState(emailStatus),
       ...(isDevHelperEnabled ? { devInviteToken: rawToken } : {}),
     });
-  });
+  }));
 
-  router.post('/identity/bootstrap-deactivate', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/identity/bootstrap-deactivate', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     if (req.adminUser!.role !== 'super_admin') {
       res.status(403).json({ success: false, error: 'Only super_admin may change bootstrap authentication policy.' });
       return;
@@ -362,13 +363,13 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     } catch (err: any) {
       res.status(400).json({ success: false, error: err?.message || 'Cannot update bootstrap policy.' });
     }
-  });
+  }));
 
   // =========================================================================
   // PHASE 24.0 — DATABASE-DRIVEN PRODUCT, SERVICE & PRICING PIM
   // =========================================================================
 
-  router.get('/products', deps.authService.requirePermission('products.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/products', deps.authService.requirePermission('products.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const products = await deps.catalogPimService.listAdminProducts({
       includeArchived: req.query.includeArchived === 'true',
       categoryId: typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined,
@@ -376,9 +377,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
     });
     res.json({ success: true, total: products.length, products });
-  });
+  }));
 
-  router.get('/products/:id', deps.authService.requirePermission('products.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/products/:id', deps.authService.requirePermission('products.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const product = await deps.catalogPimService.getProductById(sanitizePlainText(req.params.id, 100));
     if (!product) {
       res.status(404).json({ success: false, error: 'Product or service not found.' });
@@ -386,9 +387,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     const history = await deps.catalogPimService.listPriceHistory(product.id, 30);
     res.json({ success: true, product, history });
-  });
+  }));
 
-  router.post('/products', deps.authService.requirePermission('products.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/products', deps.authService.requirePermission('products.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const title = sanitizePlainText(req.body?.title, 180);
     const categoryId = sanitizePlainText(req.body?.categoryId || 'corporate-commercial', 80);
     if (!title) {
@@ -429,9 +430,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       isPublished: product.isPublished,
     });
     res.status(201).json({ success: true, product });
-  });
+  }));
 
-  router.patch('/products/:id', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/products/:id', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const perms = ROLE_PERMISSIONS[req.adminUser!.role];
     const hasPriceEdit =
       req.body?.basePriceMinor !== undefined ||
@@ -478,9 +479,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       isPublished: updated.isPublished,
     });
     res.json({ success: true, product: updated });
-  });
+  }));
 
-  router.post('/products/:id/duplicate', deps.authService.requirePermission('products.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/products/:id/duplicate', deps.authService.requirePermission('products.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const dup = await deps.catalogPimService.duplicateProduct(sanitizePlainText(req.params.id, 100), req.adminUser!.email);
     if (!dup) {
       res.status(404).json({ success: false, error: 'Product not found.' });
@@ -488,9 +489,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, 'catalog_product_duplicated', 'catalog_products', dup.id, { sourceId: req.params.id });
     res.status(201).json({ success: true, product: dup });
-  });
+  }));
 
-  router.post('/products/:id/archive', deps.authService.requirePermission('products.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/products/:id/archive', deps.authService.requirePermission('products.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const archive = req.body?.archive !== false;
     const updated = await deps.catalogPimService.archiveProduct(
       sanitizePlainText(req.params.id, 100),
@@ -503,9 +504,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, archive ? 'catalog_product_archived' : 'catalog_product_restored', 'catalog_products', updated.id);
     res.json({ success: true, product: updated });
-  });
+  }));
 
-  router.post('/products/:id/rollback', deps.authService.requirePermission('pricing.update'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/products/:id/rollback', deps.authService.requirePermission('pricing.update'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const targetVersion = Number(req.body?.targetVersion);
     if (!Number.isInteger(targetVersion) || targetVersion < 1) {
       res.status(400).json({ success: false, error: 'Positive integer targetVersion is required.' });
@@ -523,19 +524,19 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, 'catalog_product_rolled_back', 'catalog_products', rolled.id, { targetVersion, newVersion: rolled.version });
     res.json({ success: true, product: rolled });
-  });
+  }));
 
-  router.get('/pricing/history', deps.authService.requirePermission('products.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/pricing/history', deps.authService.requirePermission('products.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const productId = typeof req.query.productId === 'string' ? req.query.productId : undefined;
     const history = await deps.catalogPimService.listPriceHistory(productId, 100);
     res.json({ success: true, total: history.length, history });
-  });
+  }));
 
   // =========================================================================
   // PHASE 25.0 — CLIENT LIFECYCLE & SESSION ACCESS ENFORCEMENT
   // =========================================================================
 
-  router.post('/clients/:userId/suspend', deps.authService.requirePermission('customers.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/clients/:userId/suspend', deps.authService.requirePermission('customers.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const userId = sanitizePlainText(req.params.userId, 80);
     const reason = sanitizePlainText(req.body?.reason || 'Suspended by administrator', 400);
     const updated = deps.portalRepo.suspendUser
@@ -557,9 +558,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       sessionsRevoked: true,
       emailDeliveryState: mapOutboxToTruthfulDeliveryState(emailStatus),
     });
-  });
+  }));
 
-  router.post('/clients/:userId/reinstate', deps.authService.requirePermission('customers.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/clients/:userId/reinstate', deps.authService.requirePermission('customers.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const userId = sanitizePlainText(req.params.userId, 80);
     const reason = sanitizePlainText(req.body?.reason || 'Reinstated by administrator', 400);
     const updated = deps.portalRepo.reactivateUser
@@ -579,9 +580,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       lifecycleState: 'ACTIVE',
       emailDeliveryState: mapOutboxToTruthfulDeliveryState(emailStatus),
     });
-  });
+  }));
 
-  router.post('/clients/:userId/terminate', deps.authService.requirePermission('customers.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/clients/:userId/terminate', deps.authService.requirePermission('customers.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const userId = sanitizePlainText(req.params.userId, 80);
     const reason = sanitizePlainText(req.body?.reason || 'Terminated by administrator', 400);
     const user = await deps.portalRepo.findUserById(userId);
@@ -606,9 +607,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       sessionsRevoked: true,
       emailDeliveryState: mapOutboxToTruthfulDeliveryState(emailStatus),
     });
-  });
+  }));
 
-  router.post('/clients/:userId/revoke-sessions', deps.authService.requirePermission('customers.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/clients/:userId/revoke-sessions', deps.authService.requirePermission('customers.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const userId = sanitizePlainText(req.params.userId, 80);
     const user = await deps.portalRepo.findUserById(userId);
     if (!user) {
@@ -618,9 +619,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     await deps.portalRepo.revokeAllUserSessions(userId);
     await audit(req, 'client_sessions_revoked', 'client_sessions', userId);
     res.json({ success: true, userId, sessionsRevoked: true });
-  });
+  }));
 
-  router.post('/clients/:userId/resend-verification', deps.authService.requirePermission('customers.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/clients/:userId/resend-verification', deps.authService.requirePermission('customers.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const userId = sanitizePlainText(req.params.userId, 80);
     const user = await deps.portalRepo.findUserById(userId);
     if (!user) {
@@ -652,28 +653,28 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       emailDeliveryState: deliveryState,
       ...(isDevHelperEnabled ? { devVerificationToken: rawToken } : {}),
     });
-  });
+  }));
 
   // =========================================================================
   // PHASE 26.0 — CORPORATE INBOX & DURABLE ADMIN NOTIFICATIONS
   // =========================================================================
 
-  router.get('/communications/inbox', deps.authService.requirePermission('support.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/communications/inbox', deps.authService.requirePermission('support.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const threads = await deps.communicationsService.listThreads(status);
     res.json({ success: true, total: threads.length, threads });
-  });
+  }));
 
-  router.get('/communications/inbox/:threadId', deps.authService.requirePermission('support.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/communications/inbox/:threadId', deps.authService.requirePermission('support.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const result = await deps.communicationsService.getThreadWithMessages(sanitizePlainText(req.params.threadId, 80));
     if (!result) {
       res.status(404).json({ success: false, error: 'Inbox thread not found.' });
       return;
     }
     res.json({ success: true, ...result });
-  });
+  }));
 
-  router.patch('/communications/inbox/:threadId', deps.authService.requirePermission('communications.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/communications/inbox/:threadId', deps.authService.requirePermission('communications.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const threadId = sanitizePlainText(req.params.threadId, 80);
     const updated = await deps.communicationsService.updateThread(threadId, {
       status: req.body?.status,
@@ -695,9 +696,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       assignedTo: updated.assignedTo,
     });
     res.json({ success: true, thread: updated });
-  });
+  }));
 
-  router.post('/communications/inbox/:threadId/reply', deps.authService.requirePermission('communications.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/communications/inbox/:threadId/reply', deps.authService.requirePermission('communications.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const threadId = sanitizePlainText(req.params.threadId, 80);
     const bodyText = sanitizePlainText(req.body?.bodyText, 8000);
     if (!bodyText) {
@@ -732,30 +733,30 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       deliveryStatus: truthfulState,
     });
     res.status(201).json({ success: true, message, deliveryStatus: truthfulState });
-  });
+  }));
 
-  router.get('/notifications', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/notifications', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const unreadOnly = req.query.unreadOnly === 'true';
     const notifications = await deps.communicationsService.listNotifications({ unreadOnly, limit: 60 });
     res.json({ success: true, total: notifications.length, notifications });
-  });
+  }));
 
-  router.patch('/notifications/:id/read', deps.authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/notifications/:id/read', deps.authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const ok = await deps.communicationsService.markNotificationRead(sanitizePlainText(req.params.id, 80));
     res.json({ success: true, updated: ok });
-  });
+  }));
 
   // =========================================================================
   // PHASE 27.0 — CORPORATE WEBSITE CMS
   // =========================================================================
 
-  router.get('/website/content', deps.authService.requirePermission('dashboard.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/website/content', deps.authService.requirePermission('dashboard.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const status = typeof req.query.status === 'string' ? (req.query.status as CmsWorkflowStatus) : undefined;
     const entries = await deps.cmsService.listEntries({ status });
     res.json({ success: true, total: entries.length, entries });
-  });
+  }));
 
-  router.post('/website/content', deps.authService.requirePermission('website.content.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/website/content', deps.authService.requirePermission('website.content.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const slug = sanitizePlainText(req.body?.slug, 100);
     const sectionKey = sanitizePlainText(req.body?.sectionKey || 'custom', 64);
     const title = sanitizePlainText(req.body?.title, 200);
@@ -780,9 +781,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     );
     await audit(req, 'cms_content_created', 'cms_content_entries', entry.id, { slug: entry.slug, status: entry.status });
     res.status(201).json({ success: true, entry });
-  });
+  }));
 
-  router.patch('/website/content/:id', deps.authService.requirePermission('website.content.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/website/content/:id', deps.authService.requirePermission('website.content.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const id = sanitizePlainText(req.params.id, 80);
     try {
       const updated = await deps.cmsService.updateEntry(
@@ -817,14 +818,14 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       }
       res.status(400).json({ success: false, error: err?.message || 'CMS update failed.' });
     }
-  });
+  }));
 
-  router.get('/website/content/:id/revisions', deps.authService.requirePermission('dashboard.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/website/content/:id/revisions', deps.authService.requirePermission('dashboard.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const revisions = await deps.cmsService.listRevisions(sanitizePlainText(req.params.id, 80));
     res.json({ success: true, total: revisions.length, revisions });
-  });
+  }));
 
-  router.post('/website/content/:id/rollback', deps.authService.requirePermission('website.content.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/website/content/:id/rollback', deps.authService.requirePermission('website.content.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const targetVersion = Number(req.body?.targetVersion);
     if (!Number.isInteger(targetVersion) || targetVersion < 1) {
       res.status(400).json({ success: false, error: 'Positive integer targetVersion is required.' });
@@ -841,13 +842,13 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, 'cms_content_rolled_back', 'cms_content_entries', rolled.id, { targetVersion, newVersion: rolled.version });
     res.json({ success: true, entry: rolled });
-  });
+  }));
 
   // =========================================================================
   // PHASE 29.0 — FINANCIAL COMMAND CENTER (EXPENSES, QUOTATIONS, CSV)
   // =========================================================================
 
-  router.get('/finance/summary', deps.authService.requirePermission('payments.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/finance/summary', deps.authService.requirePermission('payments.read'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const [orders, payments, invoices, refunds, expenses, quotations] = await Promise.all([
       deps.portalRepo.adminListOrders ? deps.portalRepo.adminListOrders() : Promise.resolve([]),
       deps.portalRepo.adminListPayments ? deps.portalRepo.adminListPayments() : Promise.resolve([]),
@@ -887,9 +888,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       expenses,
       quotations,
     });
-  });
+  }));
 
-  router.post('/finance/expenses', deps.authService.requirePermission('invoices.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/finance/expenses', deps.authService.requirePermission('invoices.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     try {
       const expense = await deps.enterpriseOpsService.createExpense(
         {
@@ -913,9 +914,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     } catch (err: any) {
       res.status(400).json({ success: false, error: err?.message || 'Invalid expense input.' });
     }
-  });
+  }));
 
-  router.patch('/finance/expenses/:id', deps.authService.requirePermission('payments.refund'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/finance/expenses/:id', deps.authService.requirePermission('payments.refund'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const status = sanitizePlainText(req.body?.approvalStatus, 30) as 'approved' | 'rejected' | 'reimbursed';
     if (!['approved', 'rejected', 'reimbursed'].includes(status)) {
       res.status(400).json({ success: false, error: 'approvalStatus must be approved, rejected, or reimbursed.' });
@@ -932,9 +933,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, `finance_expense_${status}`, 'financial_expenses', updated.id);
     res.json({ success: true, expense: updated });
-  });
+  }));
 
-  router.post('/finance/quotations', deps.authService.requirePermission('invoices.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/finance/quotations', deps.authService.requirePermission('invoices.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const clientName = sanitizePlainText(req.body?.clientName, 140);
     const clientEmail = sanitizePlainText(req.body?.clientEmail, 254).toLowerCase();
     if (!clientName || !isValidEmail(clientEmail)) {
@@ -967,9 +968,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     } catch (err: any) {
       res.status(400).json({ success: false, error: err?.message || 'Invalid quotation input.' });
     }
-  });
+  }));
 
-  router.patch('/finance/quotations/:id', deps.authService.requirePermission('invoices.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/finance/quotations/:id', deps.authService.requirePermission('invoices.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const status = sanitizePlainText(req.body?.status, 30) as 'draft' | 'sent' | 'accepted' | 'declined' | 'expired' | 'converted';
     if (!['draft', 'sent', 'accepted', 'declined', 'expired', 'converted'].includes(status)) {
       res.status(400).json({ success: false, error: 'Invalid quotation status.' });
@@ -985,9 +986,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     }
     await audit(req, 'finance_quotation_status_updated', 'financial_quotations', updated.id, { status });
     res.json({ success: true, quotation: updated });
-  });
+  }));
 
-  router.get('/finance/export.csv', deps.authService.requirePermission('analytics.export'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/finance/export.csv', deps.authService.requirePermission('analytics.export'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const [expenses, quotations] = await Promise.all([
       deps.enterpriseOpsService.listExpenses(),
       deps.enterpriseOpsService.listQuotations(),
@@ -1008,18 +1009,18 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="ophireum-finance-ledger.csv"');
     res.send(rows.join('\n'));
-  });
+  }));
 
   // =========================================================================
   // PHASE 33.0 — STAFF & HR ADMINISTRATION
   // =========================================================================
 
-  router.get('/staff', deps.authService.requirePermission('dashboard.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/staff', deps.authService.requirePermission('dashboard.read'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const staff = await deps.enterpriseOpsService.listStaff();
     res.json({ success: true, total: staff.length, staff });
-  });
+  }));
 
-  router.post('/staff', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/staff', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const fullName = sanitizePlainText(req.body?.fullName, 140);
     if (!isValidEmail(email) || !fullName) {
@@ -1040,9 +1041,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     );
     await audit(req, 'staff_profile_created', 'staff_profiles', profile.id, { email: profile.email, department: profile.department });
     res.status(201).json({ success: true, staff: profile });
-  });
+  }));
 
-  router.patch('/staff/:id', deps.authService.requirePermission('staff.manage'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.patch('/staff/:id', deps.authService.requirePermission('staff.manage'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const id = sanitizePlainText(req.params.id, 80);
     const updated = await deps.enterpriseOpsService.updateStaffProfile(
       id,
@@ -1068,13 +1069,13 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       availabilityStatus: updated.availabilityStatus,
     });
     res.json({ success: true, staff: updated });
-  });
+  }));
 
   // =========================================================================
   // PHASE 33–34 — INFRASTRUCTURE HEALTH, SECURITY CENTER & VERSIONED SETTINGS
   // =========================================================================
 
-  router.get('/infrastructure/health', deps.authService.requirePermission('infrastructure.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/infrastructure/health', deps.authService.requirePermission('infrastructure.read'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const dbPing = await deps.db.ping();
     const emailConfigured = deps.emailService.isConfigured;
     const calendarConfigured = deps.calendarService.isConfigured;
@@ -1122,9 +1123,9 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       environment: process.env.NODE_ENV || 'development',
       services,
     });
-  });
+  }));
 
-  router.get('/security/overview', deps.authService.requirePermission('security.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/security/overview', deps.authService.requirePermission('security.read'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const [activeSessions, accounts, auditRes, bootstrapDisabled] = await Promise.all([
       deps.adminIdentityService.listActiveSessions(),
       deps.adminIdentityService.listAdminAccounts(),
@@ -1148,14 +1149,14 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
       lockedAccounts,
       recentAuditLogs: auditRes.records,
     });
-  });
+  }));
 
-  router.get('/settings', deps.authService.requirePermission('dashboard.read'), async (_req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/settings', deps.authService.requirePermission('dashboard.read'), asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
     const settings = await deps.enterpriseOpsService.listSystemConfigs();
     res.json({ success: true, total: settings.length, settings });
-  });
+  }));
 
-  router.put('/settings/:key', deps.authService.requirePermission('config.write'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.put('/settings/:key', deps.authService.requirePermission('config.write'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const key = sanitizePlainText(req.params.key, 80);
     if (req.body?.value === undefined) {
       res.status(400).json({ success: false, error: 'Configuration value is required.' });
@@ -1177,12 +1178,12 @@ export function createEnterpriseAdminRouter(deps: EnterpriseAdminRouterDeps): Ro
     } catch (err: any) {
       res.status(400).json({ success: false, error: err?.message || 'Configuration update rejected.' });
     }
-  });
+  }));
 
-  router.get('/settings/:key/history', deps.authService.requirePermission('security.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/settings/:key/history', deps.authService.requirePermission('security.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const history = await deps.enterpriseOpsService.listSystemConfigHistory(sanitizePlainText(req.params.key, 80));
     res.json({ success: true, total: history.length, history });
-  });
+  }));
 
   return router;
 }

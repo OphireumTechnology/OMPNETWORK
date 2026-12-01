@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 
 test.describe('Master Recovery 35.2 — Multimedia Production Studio Pipeline (/admin/studio)', () => {
@@ -50,22 +51,37 @@ test.describe('Master Recovery 35.2 — Multimedia Production Studio Pipeline (/
     await expect(page.getByText('Scene 1')).toBeVisible();
 
     await page.click('button:has-text("Assets & Jobs")');
-    await page.fill('#studio-asset-title', 'E2E Final Broadcast Master');
-    await page.fill('#studio-asset-storage', 'studio/e2e/master-v1.mp4');
-    await page.click('button:has-text("Register Asset")');
-    await expect(page.getByText(/Registered asset/i).first()).toBeVisible({ timeout: 10000 });
+    await page.getByLabel('Asset type').selectOption('subtitles');
+    await page.fill('#studio-asset-title', 'E2E Reference Captions');
+    await page.fill('#studio-asset-storage', 'studio/e2e/reference.srt');
+    const registered = page.waitForResponse(
+      (response) => response.url().endsWith('/assets') && response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Register Asset', exact: true }).click();
+    const assetResponse = await registered;
+    expect(assetResponse.status()).toBe(201);
+    const { asset } = await assetResponse.json();
+    const fixture = '1\n00:00:00,000 --> 00:00:01,000\nStudio reference caption.\n';
+    expect(asset).toMatchObject({
+      providerStatus: 'uploaded_verified',
+      byteLength: Buffer.byteLength(fixture),
+      checksumSha256: createHash('sha256').update(fixture).digest('hex'),
+    });
+    await expect(page.getByText('uploaded_verified', { exact: true })).toBeVisible();
 
     await page.click('button:has-text("Subtitles (SRT)")');
-    await page.click('button:has-text("Generate SRT Captions")');
+    await page.click('button:has-text("Generate SRT Subtitles")');
     await expect(page.getByText('00:00:00,000 -->')).toBeVisible({ timeout: 10000 });
 
     await page.click('button:has-text("Review & Approval")');
     await page.fill('#studio-approval-note', 'E2E verified broadcast delivery ready.');
-    await page.click('button:has-text("Approve Deliverable")');
-    await expect(page.getByText(/Delivery Ready/i).first()).toBeVisible({ timeout: 10000 });
+    await page.click('button:has-text("Approve for Delivery")');
+    await expect(page.getByText(/Current Status:\s*approved.*Delivery Ready:\s*YES/i)).toBeVisible();
 
     // 6. Reload page and verify PostgreSQL persistence
     await page.reload();
-    await expect(page.getByText(testTitle).first()).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: new RegExp(testTitle) }).click();
+    await page.getByRole('button', { name: 'Review & Approval', exact: true }).click();
+    await expect(page.getByText(/Current Status:\s*approved.*Delivery Ready:\s*YES/i)).toBeVisible();
   });
 });

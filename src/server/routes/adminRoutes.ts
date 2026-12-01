@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 import { Router, Response, NextFunction } from 'express';
 import {
   AdminAuthService,
@@ -125,7 +126,7 @@ export function createAdminCommandRouter(deps: {
   router.post(
     '/auth/logout',
     deps.authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const token = deps.authService.extractTokenFromRequest(req);
       if (token) {
         await deps.authService.revokeSessionTokenAsync(token);
@@ -135,24 +136,24 @@ export function createAdminCommandRouter(deps: {
         jti: req.adminSessionJti,
       });
       res.json({ success: true, message: 'Administrator session revoked.' });
-    }
+    })
   );
 
   router.post(
     '/auth/mfa/enroll',
     deps.authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const email = req.adminUser!.email;
       const enrollment = deps.authService.enrollAdminMfa(email);
       await audit(req, 'admin_mfa_enrollment_started', 'admin_auth', req.adminUser?.id);
       res.json({ success: true, ...enrollment });
-    }
+    })
   );
 
   router.post(
     '/auth/mfa/confirm',
     deps.authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const code = sanitizePlainText(req.body?.code, 12);
       const confirmed = deps.authService.confirmAdminMfaEnrollment(req.adminUser!.email, code);
       if (!confirmed) {
@@ -161,13 +162,13 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_mfa_enabled', 'admin_auth', req.adminUser?.id);
       res.json({ success: true, mfaEnabled: true });
-    }
+    })
   );
 
   router.post(
     '/auth/mfa/rotate-key',
     deps.authService.requirePermission('config.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const newKey = typeof req.body?.newEncryptionKey === 'string' ? req.body.newEncryptionKey.trim() : '';
       if (newKey.length < 32) {
         res.status(400).json({
@@ -182,7 +183,7 @@ export function createAdminCommandRouter(deps: {
         newKeyId: result.newKeyId,
       });
       res.json({ success: true, ...result });
-    }
+    })
   );
 
   router.get(
@@ -210,7 +211,7 @@ export function createAdminCommandRouter(deps: {
   router.patch(
     '/solution-requests/:referenceCode/status',
     deps.authService.requirePermission('inquiries.write'),
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const ref = sanitizePlainText(req.params.referenceCode, 60);
         const status = sanitizePlainText(req.body?.status, 40) as SolutionRequestRecord['status'];
@@ -228,23 +229,23 @@ export function createAdminCommandRouter(deps: {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   // ---- Customers, Suspension & Credit Adjustments ----
   router.get(
     '/customers',
     deps.authService.requirePermission('customers.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const records = deps.portalRepo.adminListUsers ? await deps.portalRepo.adminListUsers() : [];
       res.json({ success: true, total: records.length, records });
-    }
+    })
   );
 
   router.post(
     '/customers/:userId/suspend',
     deps.authService.requirePermission('customers.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const userId = sanitizePlainText(req.params.userId, 80);
       const reason = sanitizePlainText(req.body?.reason, 400) || 'Suspended by administrator';
       const updated = deps.portalRepo.suspendUser
@@ -256,13 +257,13 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_suspend_customer', 'profiles', userId, { reason });
       res.json({ success: true, accountStatus: updated.accountStatus });
-    }
+    })
   );
 
   router.post(
     '/customers/:userId/reactivate',
     deps.authService.requirePermission('customers.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const userId = sanitizePlainText(req.params.userId, 80);
       const updated = deps.portalRepo.reactivateUser
         ? await deps.portalRepo.reactivateUser(userId, req.adminUser!.email)
@@ -273,13 +274,13 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_reactivate_customer', 'profiles', userId, {});
       res.json({ success: true, accountStatus: updated.accountStatus });
-    }
+    })
   );
 
   router.post(
     '/customers/:userId/credits',
     deps.authService.requirePermission('credits.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const userId = sanitizePlainText(req.params.userId, 80);
       const amount = Number(req.body?.amount);
       const description = sanitizePlainText(req.body?.description, 240);
@@ -299,35 +300,35 @@ export function createAdminCommandRouter(deps: {
       } catch (err: any) {
         res.status(400).json({ success: false, error: err?.message || 'Credit adjustment failed.' });
       }
-    }
+    })
   );
 
   router.get(
     '/catalog',
     deps.authService.requirePermission('dashboard.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const [categories, products] = await Promise.all([
         deps.portalRepo.listCategories(),
         deps.portalRepo.listProducts(),
       ]);
       res.json({ success: true, categories, products });
-    }
+    })
   );
 
   // ---- Orders & Status Transitions ----
   router.get(
     '/orders',
     deps.authService.requirePermission('orders.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const records = deps.portalRepo.adminListOrders ? await deps.portalRepo.adminListOrders() : [];
       res.json({ success: true, total: records.length, records });
-    }
+    })
   );
 
   router.patch(
     '/orders/:orderId/status',
     deps.authService.requirePermission('orders.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const orderId = sanitizePlainText(req.params.orderId, 80);
       const status = sanitizePlainText(req.body?.status, 50) as OrderStatus;
       const note = sanitizePlainText(req.body?.note, 400);
@@ -357,14 +358,14 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_update_order_status', 'orders', orderId, { status, note });
       res.json({ success: true, order: updated });
-    }
+    })
   );
 
   // ---- Payments, Invoices, Subscriptions & Refunds ----
   router.get(
     '/payments',
     deps.authService.requirePermission('payments.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const payments = deps.portalRepo.adminListPayments ? await deps.portalRepo.adminListPayments() : [];
       const invoices = deps.portalRepo.adminListInvoices ? await deps.portalRepo.adminListInvoices() : [];
       const subscriptions = deps.portalRepo.adminListSubscriptions
@@ -379,13 +380,13 @@ export function createAdminCommandRouter(deps: {
         refunds,
         providers: paymentRegistry.listConfigs(),
       });
-    }
+    })
   );
 
   router.post(
     '/refunds',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const paymentId = sanitizePlainText(req.body?.paymentId, 80);
       const amountMinor = Number(req.body?.amountMinor);
       const reason = sanitizePlainText(req.body?.reason, 500);
@@ -411,13 +412,13 @@ export function createAdminCommandRouter(deps: {
         reason,
       });
       res.status(201).json({ success: true, refund });
-    }
+    })
   );
 
   router.patch(
     '/refunds/:refundId/decide',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const refundId = sanitizePlainText(req.params.refundId, 80);
       const decision = sanitizePlainText(req.body?.decision, 20) as 'approved' | 'rejected' | 'processed';
       if (!['approved', 'rejected', 'processed'].includes(decision)) {
@@ -449,7 +450,7 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, `admin_refund_${decision}`, 'payment_refunds', refundId, { decision });
       res.json({ success: true, refund });
-    }
+    })
   );
 
   // ---- Phase 34: Payment Reconciliation Queue, Maker-Checker & Disputes ----
@@ -466,7 +467,7 @@ export function createAdminCommandRouter(deps: {
   router.patch(
     '/payments/reconciliation/:id',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const id = sanitizePlainText(req.params.id, 80);
       const status = sanitizePlainText(req.body?.status, 30) as 'investigating' | 'resolved' | 'dismissed';
       const note = sanitizePlainText(req.body?.resolutionNote, 500);
@@ -484,7 +485,7 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_reconciliation_updated', 'payment_reconciliation_queue', id, { status, note });
       res.json({ success: true, record: updated });
-    }
+    })
   );
 
   router.get(
@@ -499,7 +500,7 @@ export function createAdminCommandRouter(deps: {
   router.post(
     '/payments/maker-checker',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const actionType = sanitizePlainText(req.body?.actionType, 50) as
         | 'refund_above_threshold'
         | 'manual_credit_adjustment'
@@ -539,13 +540,13 @@ export function createAdminCommandRouter(deps: {
         currency,
       });
       res.status(201).json({ success: true, approval: record });
-    }
+    })
   );
 
   router.post(
     '/payments/maker-checker/:approvalId/decide',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const approvalId = sanitizePlainText(req.params.approvalId, 80);
       const decision = sanitizePlainText(req.body?.decision, 20) as 'approved' | 'rejected';
       const decisionNote = sanitizePlainText(req.body?.decisionNote, 500);
@@ -569,7 +570,7 @@ export function createAdminCommandRouter(deps: {
         decisionNote,
       });
       res.json({ success: true, approval: result.record });
-    }
+    })
   );
 
   router.get(
@@ -584,7 +585,7 @@ export function createAdminCommandRouter(deps: {
   router.post(
     '/payments/disputes',
     deps.authService.requirePermission('payments.refund'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const provider = sanitizePlainText(req.body?.provider, 40) as any;
       const providerDisputeId = sanitizePlainText(req.body?.providerDisputeId, 120);
       const orderId = sanitizePlainText(req.body?.orderId, 80) || undefined;
@@ -614,23 +615,23 @@ export function createAdminCommandRouter(deps: {
         currency,
       });
       res.status(201).json({ success: true, dispute: record });
-    }
+    })
   );
 
   // ---- Promotions ----
   router.get(
     '/promotions',
     deps.authService.requirePermission('dashboard.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const promotions = deps.portalRepo.listDiscountCodes ? await deps.portalRepo.listDiscountCodes(true) : [];
       res.json({ success: true, promotions });
-    }
+    })
   );
 
   router.post(
     '/promotions',
     deps.authService.requirePermission('promotions.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const code = sanitizePlainText(req.body?.code, 40).toUpperCase();
       const description = sanitizePlainText(req.body?.description, 240);
       const discountType = req.body?.discountType === 'fixed_usd_minor' ? 'fixed_usd_minor' : 'percent';
@@ -657,23 +658,23 @@ export function createAdminCommandRouter(deps: {
         : null;
       await audit(req, 'admin_upsert_promotion', 'promotions', code, { discountType, value, isActive });
       res.status(201).json({ success: true, promotion: saved });
-    }
+    })
   );
 
   // ---- Projects & Support ----
   router.get(
     '/projects',
     deps.authService.requirePermission('projects.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const records = deps.portalRepo.adminListProjects ? await deps.portalRepo.adminListProjects() : [];
       res.json({ success: true, total: records.length, records });
-    }
+    })
   );
 
   router.get(
     '/projects/:projectId',
     deps.authService.requirePermission('projects.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.projectId, 80);
       const detail = deps.portalRepo.adminGetProjectDetail
         ? await deps.portalRepo.adminGetProjectDetail(projectId)
@@ -683,13 +684,13 @@ export function createAdminCommandRouter(deps: {
         return;
       }
       res.json({ success: true, ...detail });
-    }
+    })
   );
 
   router.patch(
     '/projects/:projectId/assignment',
     deps.authService.requirePermission('projects.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.projectId, 80);
       const assignedCoordinator = sanitizePlainText(req.body?.assignedCoordinator, 120);
       const assignedTeam = sanitizePlainText(req.body?.assignedTeam, 120);
@@ -732,13 +733,13 @@ export function createAdminCommandRouter(deps: {
           .catch(() => undefined);
       }
       res.json({ success: true, project: updated });
-    }
+    })
   );
 
   router.patch(
     '/projects/:projectId/stage',
     deps.authService.requirePermission('projects.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.projectId, 80);
       const stage = sanitizePlainText(req.body?.stage, 50) as ProjectStage;
       const note = sanitizePlainText(req.body?.note, 400);
@@ -763,13 +764,13 @@ export function createAdminCommandRouter(deps: {
           .catch(() => undefined);
       }
       res.json({ success: true, project: updated });
-    }
+    })
   );
 
   router.patch(
     '/projects/:projectId/revisions/:revisionId',
     deps.authService.requirePermission('projects.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.projectId, 80);
       const revisionId = sanitizePlainText(req.params.revisionId, 80);
       const status = sanitizePlainText(req.body?.status, 30) as RevisionRequestRecord['status'];
@@ -796,13 +797,13 @@ export function createAdminCommandRouter(deps: {
         status,
       });
       res.json({ success: true, revision: updated });
-    }
+    })
   );
 
   router.post(
     '/projects/:projectId/deliverables',
     deps.authService.requirePermission('projects.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.projectId, 80);
       const title = sanitizePlainText(req.body?.title, 160);
       const description = sanitizePlainText(req.body?.description, 1000);
@@ -840,13 +841,13 @@ export function createAdminCommandRouter(deps: {
           .catch(() => undefined);
       }
       res.status(201).json({ success: true, deliverable });
-    }
+    })
   );
 
   router.post(
     '/subscriptions/:subscriptionId/renew',
     deps.authService.requirePermission('subscriptions.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const subId = sanitizePlainText(req.params.subscriptionId, 80);
       const txId = sanitizePlainText(req.body?.providerTransactionId, 120) || undefined;
       const result = deps.portalRepo.renewSubscription
@@ -858,13 +859,13 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_renew_subscription', 'subscriptions', subId, { creditsAllocated: result.creditsAllocated });
       res.json({ success: true, ...result });
-    }
+    })
   );
 
   router.post(
     '/subscriptions/:subscriptionId/renewal-failed',
     deps.authService.requirePermission('subscriptions.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const subId = sanitizePlainText(req.params.subscriptionId, 80);
       const reason = sanitizePlainText(req.body?.reason, 300) || 'Payment gateway declined renewal';
       const sub = deps.portalRepo.recordSubscriptionRenewalFailure
@@ -876,13 +877,13 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_subscription_renewal_failed', 'subscriptions', subId, { status: sub.status, reason });
       res.json({ success: true, subscription: sub });
-    }
+    })
   );
 
   router.post(
     '/entitlements/:entitlementId/revoke',
     deps.authService.requirePermission('orders.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const entId = sanitizePlainText(req.params.entitlementId, 80);
       const reason = sanitizePlainText(req.body?.reason, 300) || 'Revoked by administrator';
       const ent = deps.portalRepo.revokeDigitalEntitlement
@@ -894,22 +895,22 @@ export function createAdminCommandRouter(deps: {
       }
       await audit(req, 'admin_revoke_digital_entitlement', 'digital_entitlements', entId, { reason });
       res.json({ success: true, entitlement: ent });
-    }
+    })
   );
 
   router.get(
     '/tickets',
     deps.authService.requirePermission('support.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const records = deps.portalRepo.adminListSupportTickets ? await deps.portalRepo.adminListSupportTickets() : [];
       res.json({ success: true, total: records.length, records });
-    }
+    })
   );
 
   router.post(
     '/tickets/:ticketId/reply',
     deps.authService.requirePermission('support.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const ticketId = sanitizePlainText(req.params.ticketId, 80);
       const body = sanitizePlainText(req.body?.body, 2000);
       const nextStatus = sanitizePlainText(req.body?.status, 30) as SupportTicketStatus;
@@ -945,14 +946,14 @@ export function createAdminCommandRouter(deps: {
           .catch(() => undefined);
       }
       res.json({ success: true, ticket: updated });
-    }
+    })
   );
 
   // ---- Integration Health, Outbox Retry & System Configuration ----
   router.get(
     '/integrations/health',
     deps.authService.requirePermission('dashboard.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const dbPing = await deps.db.ping();
       res.json({
         success: true,
@@ -995,13 +996,13 @@ export function createAdminCommandRouter(deps: {
           })),
         ],
       });
-    }
+    })
   );
 
   router.get(
     '/outbox',
     deps.authService.requirePermission('dashboard.read'),
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const rawStatus = typeof req.query.status === 'string' ? sanitizePlainText(req.query.status, 30) : '';
         const allowedStatuses = [
@@ -1023,13 +1024,13 @@ export function createAdminCommandRouter(deps: {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   router.post(
     '/outbox/retry',
     deps.authService.requirePermission('communications.write'),
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const processed = await deps.emailService.processRetryQueue(25);
         await audit(req, 'admin_outbox_retry_triggered', 'notification_records', undefined, { processed });
@@ -1037,13 +1038,13 @@ export function createAdminCommandRouter(deps: {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   router.post(
     '/outbox/:id/retry',
     deps.authService.requirePermission('communications.write'),
-    async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response, next: NextFunction) => {
       try {
         const id = sanitizePlainText(req.params.id, 80);
         const result = await deps.emailService.requeueAndDispatchOutboxRecord(id, req.correlationId);
@@ -1063,7 +1064,7 @@ export function createAdminCommandRouter(deps: {
       } catch (err) {
         next(err);
       }
-    }
+    })
   );
 
   router.get(
@@ -1077,7 +1078,7 @@ export function createAdminCommandRouter(deps: {
   router.patch(
     '/config',
     deps.authService.requirePermission('config.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const key = sanitizePlainText(req.body?.key, 80);
       if (!key || !systemConfigs.has(key)) {
         res.status(404).json({ success: false, error: 'Unknown configuration key.' });
@@ -1102,7 +1103,7 @@ export function createAdminCommandRouter(deps: {
         value: updated.value,
       });
       res.json({ success: true, config: updated });
-    }
+    })
   );
 
   // ---- Real Business Intelligence & Executive Analytics (Zero Fabricated Numbers) ----
@@ -1112,20 +1113,20 @@ export function createAdminCommandRouter(deps: {
   router.get(
     '/crm/pipeline/summary',
     deps.authService.requirePermission('inquiries.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const summary = await crmService.getPipelineSummary();
       res.json({
         success: true,
         stages: CRM_PIPELINE_STAGES,
         summary,
       });
-    }
+    })
   );
 
   router.get(
     '/crm/leads',
     deps.authService.requirePermission('inquiries.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const leads = await crmService.listLeads({
         stage: typeof req.query.stage === 'string' ? sanitizePlainText(req.query.stage, 40) : undefined,
         owner: typeof req.query.owner === 'string' ? sanitizePlainText(req.query.owner, 120) : undefined,
@@ -1133,13 +1134,13 @@ export function createAdminCommandRouter(deps: {
         q: typeof req.query.q === 'string' ? sanitizePlainText(req.query.q, 120) : undefined,
       });
       res.json({ success: true, total: leads.length, records: leads });
-    }
+    })
   );
 
   router.post(
     '/crm/leads',
     deps.authService.requirePermission('inquiries.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const fullName = sanitizePlainText(req.body?.fullName, 140);
       const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
       if (!fullName || !email || !email.includes('@')) {
@@ -1171,13 +1172,13 @@ export function createAdminCommandRouter(deps: {
         qualificationScore: result.lead.qualificationScore,
       });
       res.status(201).json({ success: true, lead: result.lead, activity: result.initialActivity });
-    }
+    })
   );
 
   router.get(
     '/crm/leads/:leadId',
     deps.authService.requirePermission('inquiries.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const leadId = sanitizePlainText(req.params.leadId, 80);
       const detail = await crmService.getLeadDetail(leadId);
       if (!detail) {
@@ -1185,13 +1186,13 @@ export function createAdminCommandRouter(deps: {
         return;
       }
       res.json({ success: true, ...detail });
-    }
+    })
   );
 
   router.patch(
     '/crm/leads/:leadId/stage',
     deps.authService.requirePermission('inquiries.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const leadId = sanitizePlainText(req.params.leadId, 80);
       const nextStage = sanitizePlainText(req.body?.stage, 40) as CrmPipelineStage;
       if (!CRM_PIPELINE_STAGES.includes(nextStage)) {
@@ -1230,13 +1231,13 @@ export function createAdminCommandRouter(deps: {
         assignedOwner: outcome.lead.assignedOwner,
       });
       res.json({ success: true, lead: outcome.lead, activity: outcome.activity });
-    }
+    })
   );
 
   router.post(
     '/crm/leads/:leadId/activities',
     deps.authService.requirePermission('inquiries.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const leadId = sanitizePlainText(req.params.leadId, 80);
       const validTypes: CrmActivityType[] = [
         'call_logged',
@@ -1274,7 +1275,7 @@ export function createAdminCommandRouter(deps: {
         activityType,
       });
       res.status(201).json({ success: true, activity: outcome.activity });
-    }
+    })
   );
 
   const buildAnalyticsPayload = async (filters: {
@@ -1421,7 +1422,7 @@ export function createAdminCommandRouter(deps: {
   router.get(
     '/analytics/overview',
     deps.authService.requirePermission('analytics.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const payload = await buildAnalyticsPayload({
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
@@ -1429,13 +1430,13 @@ export function createAdminCommandRouter(deps: {
         category: typeof req.query.category === 'string' ? sanitizePlainText(req.query.category, 80) : 'ALL',
       });
       res.json({ success: true, analytics: payload });
-    }
+    })
   );
 
   router.get(
     '/analytics/export.csv',
     deps.authService.requirePermission('analytics.export'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const payload = await buildAnalyticsPayload({
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
@@ -1452,7 +1453,7 @@ export function createAdminCommandRouter(deps: {
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="ophireum-bi-analytics.csv"');
       res.send(csv);
-    }
+    })
   );
 
   return router;

@@ -141,7 +141,18 @@ test('Master Recovery 35.2: Full Studio Pipeline & Cross-Module Repairs on Real 
 
   const pg = new PGlite({ extensions: { uuid_ossp, pgcrypto } });
   const wrapped = wrapPGlite(pg);
-  const pool = new PostgresPoolManager({ queryable: wrapped });
+  let studioReadsUnavailable = false;
+  const pool = new PostgresPoolManager({
+    queryable: {
+      query(sql, params) {
+        if (studioReadsUnavailable && sql.includes('SELECT payload FROM public.portal_domain_records') &&
+            params?.[0] === 'studio_production_project') {
+          return Promise.reject(new Error('Simulated Studio database read failure'));
+        }
+        return wrapped.query(sql, params);
+      },
+    },
+  });
 
   try {
     // Apply all preserved PostgreSQL migrations 000–014 without resetting schema semantics
@@ -171,6 +182,22 @@ test('Master Recovery 35.2: Full Studio Pipeline & Cross-Module Repairs on Real 
         Authorization: `Bearer ${loginBody.token}`,
         'Content-Type': 'application/json',
       };
+
+      studioReadsUnavailable = true;
+      try {
+        const failedRead = await fetch(`${srv.baseUrl}/api/ai/studio/projects`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(5_000),
+        });
+        assert.equal(failedRead.status, 500);
+        const failure = await failedRead.json();
+        assert.equal(failure.code, 'INTERNAL_SERVER_ERROR');
+        assert.ok(failure.correlationId);
+        assert.doesNotMatch(failure.error, /Simulated Studio database read failure/);
+        assert.equal((await fetch(`${srv.baseUrl}/healthz`)).status, 200);
+      } finally {
+        studioReadsUnavailable = false;
+      }
 
       // =========================================================================
       // 1. VALIDATION: Missing or < 10 char creativeBrief MUST return HTTP 400

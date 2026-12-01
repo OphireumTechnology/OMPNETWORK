@@ -496,13 +496,13 @@ test('Appointments enforce DB-first persistence, management token verification, 
   try {
     // Pick next weekday (Mon-Fri)
     const d = new Date();
-    d.setDate(d.getDate() + 3);
-    while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+    d.setUTCDate(d.getUTCDate() + 3);
+    while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
     const weekdayIso = d.toISOString().slice(0, 10);
 
     // Pick next Sunday for rejection test
     const sun = new Date(d);
-    while (sun.getDay() !== 0) sun.setDate(sun.getDate() + 1);
+    while (sun.getUTCDay() !== 0) sun.setUTCDate(sun.getUTCDate() + 1);
     const sundayIso = sun.toISOString().slice(0, 10);
 
     const createRes = await fetch(`${server.baseUrl}/api/appointments`, {

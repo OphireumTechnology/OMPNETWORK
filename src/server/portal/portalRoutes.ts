@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 import crypto from 'crypto';
 import express, { NextFunction, Request, Response, Router } from 'express';
 import {
@@ -391,7 +392,7 @@ export function createPortalRouter(options: {
   // 1. PUBLIC CLIENT AUTHENTICATION ROUTES
   // =========================================================================
 
-  router.post('/auth/register', async (req: Request, res: Response) => {
+  router.post('/auth/register', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!authLimiter.allow(`reg:${ip}`)) {
       res.status(429).json({ success: false, error: 'Too many registration attempts. Please try again shortly.' });
@@ -491,9 +492,9 @@ export function createPortalRouter(options: {
       verificationNotice,
       ...(isDevHelperEnabled ? { devVerificationToken: verificationToken } : {}),
     });
-  });
+  }));
 
-  router.post('/auth/login', async (req: Request, res: Response) => {
+  router.post('/auth/login', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!authLimiter.allow(`login:${ip}`)) {
       res.status(429).json({ success: false, error: 'Too many login attempts. Please wait before trying again.' });
@@ -545,9 +546,9 @@ export function createPortalRouter(options: {
       },
       profile,
     });
-  });
+  }));
 
-  router.post('/auth/verify-email', async (req: Request, res: Response) => {
+  router.post('/auth/verify-email', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!authLimiter.allow(`verify:${ip}`)) {
       res.status(429).json({ success: false, error: 'Too many verification attempts. Please try again later.' });
@@ -568,9 +569,9 @@ export function createPortalRouter(options: {
       emailVerified: true,
       email: verifiedUser.email,
     });
-  });
+  }));
 
-  router.post('/auth/resend-verification', requirePortalClient, async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/auth/resend-verification', requirePortalClient, asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
     const ip = req.ip || 'unknown';
     if (!resendVerificationLimiter.allow(`resend:${user.id}:${ip}`)) {
@@ -622,9 +623,9 @@ export function createPortalRouter(options: {
       message,
       ...(isDevHelperEnabled ? { devVerificationToken: token } : {}),
     });
-  });
+  }));
 
-  router.post('/auth/forgot-password', async (req: Request, res: Response) => {
+  router.post('/auth/forgot-password', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!authLimiter.allow(`forgot:${ip}`)) {
       res.status(429).json({ success: false, error: 'Too many recovery requests. Please try again later.' });
@@ -675,9 +676,9 @@ export function createPortalRouter(options: {
           : 'Recovery request recorded. Automated email delivery is currently unavailable on this server; contact contact@ophireummultimedia.com if you need assistance.',
       ...(isDevHelperEnabled && devResetToken ? { devResetToken } : {}),
     });
-  });
+  }));
 
-  router.post('/auth/reset-password', async (req: Request, res: Response) => {
+  router.post('/auth/reset-password', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     if (!authLimiter.allow(`reset:${ip}`)) {
       res.status(429).json({ success: false, error: 'Too many password reset attempts. Please try again later.' });
@@ -695,23 +696,23 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, message: 'Password updated. All previous sessions have been revoked. Please sign in.' });
-  });
+  }));
 
-  router.post('/auth/logout', requirePortalClient, async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/auth/logout', requirePortalClient, asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (req.portalSessionTokenHash) {
       await repo.revokeSessionByTokenHash(req.portalSessionTokenHash);
     }
     clearPortalSessionCookie(res);
     res.status(200).json({ success: true });
-  });
+  }));
 
-  router.post('/auth/logout-all', requirePortalClient, async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/auth/logout-all', requirePortalClient, asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     await repo.revokeAllUserSessions(req.portalUser!.id);
     clearPortalSessionCookie(res);
     res.status(200).json({ success: true });
-  });
+  }));
 
-  router.get('/auth/me', requirePortalClient, async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/auth/me', requirePortalClient, asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
     const [profile, wallet, notifications, cart] = await Promise.all([
       repo.getProfile(user.id),
@@ -734,13 +735,13 @@ export function createPortalRouter(options: {
       unreadNotifications: notifications.filter((n) => !n.isRead).length,
       cartItemCount: cart.items.filter((i) => !i.savedForLater).reduce((s, i) => s + i.quantity, 0),
     });
-  });
+  }));
 
   // =========================================================================
   // 2. PAYMENT WEBHOOKS (SERVER-TO-SERVER CRYPTOGRAPHICALLY VERIFIED)
   // =========================================================================
 
-  router.post('/webhooks/:provider', async (req: Request, res: Response) => {
+  router.post('/webhooks/:provider', asyncRoute(async (req: Request, res: Response) => {
     const provider = req.params.provider as PaymentProviderId;
     if (!PAYMENT_PROVIDERS.includes(provider)) {
       res.status(404).json({ success: false, error: 'Unknown payment provider.' });
@@ -848,13 +849,13 @@ export function createPortalRouter(options: {
       });
       res.status(422).json({ success: false, code: 'PAYMENT_RECONCILIATION_MISMATCH', error: reason });
     }
-  });
+  }));
 
   // =========================================================================
   // 3. SIGNED EXPIRING FILE DOWNLOAD (HMAC VERIFIED, NO PUBLIC ACCESS)
   // =========================================================================
 
-  router.get('/files/download/:fileId', async (req: Request, res: Response) => {
+  router.get('/files/download/:fileId', asyncRoute(async (req: Request, res: Response) => {
     const fileId = sanitizeText(req.params.fileId, 80);
     const uid = sanitizeText(req.query.uid, 80);
     const exp = Number(req.query.exp);
@@ -877,9 +878,9 @@ export function createPortalRouter(options: {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(200).send(found.buffer);
-  });
+  }));
 
-  router.get('/downloads/signed/:entitlementId', async (req: Request, res: Response) => {
+  router.get('/downloads/signed/:entitlementId', asyncRoute(async (req: Request, res: Response) => {
     const entitlementId = sanitizeText(req.params.entitlementId, 80);
     const uid = sanitizeText(req.query.uid, 80);
     const exp = Number(req.query.exp);
@@ -925,7 +926,7 @@ export function createPortalRouter(options: {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(200).send(manifestPayload);
-  });
+  }));
 
   // =========================================================================
   // 4. PROTECTED CLIENT PORTAL ENDPOINTS (requirePortalClient)
@@ -934,7 +935,7 @@ export function createPortalRouter(options: {
   router.use(requirePortalClient);
 
   // Dashboard Overview
-  router.get('/dashboard', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/dashboard', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const [profile, orders, projects, wallet, tickets, activities, products, notifications, subscriptions] =
       await Promise.all([
@@ -974,10 +975,10 @@ export function createPortalRouter(options: {
       unreadNotifications: notifications.filter((n) => !n.isRead).length,
       activeSubscriptionsCount: subscriptions.filter((s) => s.status === 'active').length,
     });
-  });
+  }));
 
   // Catalog & Service Store
-  router.get('/catalog', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/catalog', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const categorySlug = sanitizeText(req.query.category, 80) || undefined;
     const search = sanitizeText(req.query.q, 120) || undefined;
     const [categories, products] = await Promise.all([
@@ -990,9 +991,9 @@ export function createPortalRouter(options: {
       products,
       fxRateReference: USD_TO_PHP_REFERENCE_RATE,
     });
-  });
+  }));
 
-  router.get('/catalog/:slug', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/catalog/:slug', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const slug = sanitizeText(req.params.slug, 120);
     const product = await repo.getProductBySlug(slug);
     if (!product) {
@@ -1004,9 +1005,9 @@ export function createPortalRouter(options: {
       product,
       fxRateReference: USD_TO_PHP_REFERENCE_RATE,
     });
-  });
+  }));
 
-  router.post('/custom-inquiries', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/custom-inquiries', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const companyName = sanitizeText(req.body?.companyName, 140);
     const contactPerson = sanitizeText(req.body?.contactPerson, 120);
@@ -1052,20 +1053,20 @@ export function createPortalRouter(options: {
     });
 
     res.status(201).json({ success: true, inquiry });
-  });
+  }));
 
-  router.get('/custom-inquiries', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/custom-inquiries', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const inquiries = await repo.listCustomInquiries(req.portalUser!.id);
     res.status(200).json({ success: true, inquiries });
-  });
+  }));
 
   // Shopping Cart (Server-Authoritative Totals)
-  router.get('/cart', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/cart', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const summary = await computeCartSummary(req.portalUser!.id);
     res.status(200).json({ success: true, cart: summary });
-  });
+  }));
 
-  router.post('/cart/items', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/cart/items', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const packageId = sanitizeText(req.body?.packageId, 120);
     const quantity = Math.max(1, Math.min(25, Number.parseInt(String(req.body?.quantity || 1), 10) || 1));
@@ -1104,9 +1105,9 @@ export function createPortalRouter(options: {
     await repo.saveCart(cart);
     const summary = await computeCartSummary(userId);
     res.status(200).json({ success: true, cart: summary });
-  });
+  }));
 
-  router.patch('/cart/items/:itemId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.patch('/cart/items/:itemId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const itemId = sanitizeText(req.params.itemId, 80);
     const cart = await repo.getCart(userId);
@@ -1130,9 +1131,9 @@ export function createPortalRouter(options: {
     await repo.saveCart(cart);
     const summary = await computeCartSummary(userId);
     res.status(200).json({ success: true, cart: summary });
-  });
+  }));
 
-  router.delete('/cart/items/:itemId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.delete('/cart/items/:itemId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const itemId = sanitizeText(req.params.itemId, 80);
     const cart = await repo.getCart(userId);
@@ -1140,9 +1141,9 @@ export function createPortalRouter(options: {
     await repo.saveCart(cart);
     const summary = await computeCartSummary(userId);
     res.status(200).json({ success: true, cart: summary });
-  });
+  }));
 
-  router.patch('/cart/preferences', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.patch('/cart/preferences', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const cart = await repo.getCart(userId);
     if (req.body?.currency === 'PHP' || req.body?.currency === 'USD') {
@@ -1164,7 +1165,7 @@ export function createPortalRouter(options: {
     await repo.saveCart(cart);
     const summary = await computeCartSummary(userId);
     res.status(200).json({ success: true, cart: summary });
-  });
+  }));
 
   // Payment Providers Registry
   router.get('/payment-providers', (_req: PortalAuthenticatedRequest, res: Response) => {
@@ -1175,7 +1176,7 @@ export function createPortalRouter(options: {
   });
 
   // Guided Checkout -> Server-Authoritative Order & Invoice Creation
-  router.post('/checkout', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/checkout', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     if (!writeLimiter.allow(`checkout:${userId}`)) {
       res.status(429).json({ success: false, error: 'Too many checkout requests. Please wait briefly.' });
@@ -1325,18 +1326,18 @@ export function createPortalRouter(options: {
       payment,
       paymentInitiation,
     });
-  });
+  }));
 
   // Orders
-  router.get('/orders', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/orders', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (repo.expireStaleOrders) {
       await repo.expireStaleOrders();
     }
     const orders = await repo.listOrders(req.portalUser!.id);
     res.status(200).json({ success: true, orders });
-  });
+  }));
 
-  router.get('/orders/:orderId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/orders/:orderId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const order = await repo.getOrderById(userId, sanitizeText(req.params.orderId, 80));
     if (!order) {
@@ -1355,9 +1356,9 @@ export function createPortalRouter(options: {
       payment: payments.find((p) => p.orderId === order.id) || null,
       linkedProjects: projects.filter((p) => p.orderId === order.id),
     });
-  });
+  }));
 
-  router.post('/orders/:orderId/cancel', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/orders/:orderId/cancel', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const reason = sanitizeText(req.body?.reason, 500) || 'Requested by client via portal';
     const updated = await repo.requestOrderCancellation(
       req.portalUser!.id,
@@ -1369,39 +1370,39 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, order: updated });
-  });
+  }));
 
   // Financial Records: Invoices & Payments
-  router.get('/invoices', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/invoices', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const invoices = await repo.listInvoices(req.portalUser!.id);
     res.status(200).json({ success: true, invoices });
-  });
+  }));
 
-  router.get('/invoices/:invoiceId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/invoices/:invoiceId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const invoice = await repo.getInvoiceById(req.portalUser!.id, sanitizeText(req.params.invoiceId, 80));
     if (!invoice) {
       res.status(404).json({ success: false, error: 'Invoice not found.' });
       return;
     }
     res.status(200).json({ success: true, invoice });
-  });
+  }));
 
-  router.get('/payments', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/payments', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const payments = await repo.listPayments(req.portalUser!.id);
     res.status(200).json({ success: true, payments });
-  });
+  }));
 
   // Credits & Atomic Ledger (Read + Server-Authorized Service Usage Debit only — NEVER client credit top-up!)
-  router.get('/credits', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/credits', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const [wallet, transactions] = await Promise.all([
       repo.getWallet(userId),
       repo.listCreditTransactions(userId),
     ]);
     res.status(200).json({ success: true, wallet, transactions });
-  });
+  }));
 
-  router.post('/credits/redeem', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/credits/redeem', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const creditsCost = Number(req.body?.creditsCost);
     const serviceDescription = sanitizeText(req.body?.serviceDescription, 200);
@@ -1433,15 +1434,15 @@ export function createPortalRouter(options: {
     } catch (err: any) {
       res.status(400).json({ success: false, error: err?.message || 'Unable to redeem credits.' });
     }
-  });
+  }));
 
   // Subscriptions
-  router.get('/subscriptions', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/subscriptions', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const subscriptions = await repo.listSubscriptions(req.portalUser!.id);
     res.status(200).json({ success: true, subscriptions });
-  });
+  }));
 
-  router.post('/subscriptions/:subscriptionId/cancel', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/subscriptions/:subscriptionId/cancel', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const updated = await repo.requestSubscriptionCancel(
       req.portalUser!.id,
       sanitizeText(req.params.subscriptionId, 80)
@@ -1451,9 +1452,9 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, subscription: updated });
-  });
+  }));
 
-  router.post('/subscriptions/:subscriptionId/change-plan', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/subscriptions/:subscriptionId/change-plan', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.changeSubscriptionPlan) {
       res.status(503).json({ success: false, error: 'Subscription plan management unavailable.' });
       return;
@@ -1473,15 +1474,15 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, subscription: result.subscription });
-  });
+  }));
 
   // Projects, Discussions, Deliverables & Revisions
-  router.get('/projects', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/projects', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const projects = await repo.listProjects(req.portalUser!.id);
     res.status(200).json({ success: true, projects });
-  });
+  }));
 
-  router.post('/projects', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/projects', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const title = sanitizeText(req.body?.title, 160);
     const serviceName = sanitizeText(req.body?.serviceName, 140) || 'Multimedia Production';
@@ -1528,9 +1529,9 @@ export function createPortalRouter(options: {
     });
 
     res.status(201).json({ success: true, ...created });
-  });
+  }));
 
-  router.get('/projects/:projectId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/projects/:projectId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const projectId = sanitizeText(req.params.projectId, 80);
     const detail = await repo.getProjectDetail(userId, projectId);
@@ -1540,9 +1541,9 @@ export function createPortalRouter(options: {
     }
     await repo.markProjectMessagesRead(userId, projectId);
     res.status(200).json({ success: true, ...detail });
-  });
+  }));
 
-  router.post('/projects/:projectId/messages', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/projects/:projectId/messages', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const projectId = sanitizeText(req.params.projectId, 80);
     const body = sanitizeText(req.body?.body, 4000);
@@ -1574,14 +1575,14 @@ export function createPortalRouter(options: {
     }
 
     res.status(201).json({ success: true, message });
-  });
+  }));
 
-  router.get('/messages', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/messages', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const messages = await repo.listAllUserMessages(req.portalUser!.id);
     res.status(200).json({ success: true, messages });
-  });
+  }));
 
-  router.post('/projects/:projectId/revisions', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/projects/:projectId/revisions', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const projectId = sanitizeText(req.params.projectId, 80);
     const deliverableId = sanitizeText(req.body?.deliverableId, 80) || undefined;
@@ -1613,9 +1614,9 @@ export function createPortalRouter(options: {
     }
 
     res.status(201).json({ success: true, revision: result.revision });
-  });
+  }));
 
-  router.post('/projects/:projectId/deliverables/:deliverableId/approve', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/projects/:projectId/deliverables/:deliverableId/approve', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const updated = await repo.approveDeliverable(
       req.portalUser!.id,
       sanitizeText(req.params.projectId, 80),
@@ -1627,16 +1628,16 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, deliverable: updated });
-  });
+  }));
 
   // Secure File Uploads & Expiring Signed Links
-  router.get('/files', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/files', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const projectId = sanitizeText(req.query.projectId, 80) || undefined;
     const files = await repo.listAttachments(req.portalUser!.id, projectId);
     res.status(200).json({ success: true, files });
-  });
+  }));
 
-  router.post('/files/upload', express.json({ limit: '22mb' }), async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/files/upload', express.json({ limit: '22mb' }), asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     if (!writeLimiter.allow(`upload:${userId}`)) {
       res.status(429).json({ success: false, error: 'Upload rate limit reached. Please wait briefly.' });
@@ -1710,9 +1711,9 @@ export function createPortalRouter(options: {
     );
 
     res.status(201).json({ success: true, file });
-  });
+  }));
 
-  router.post('/files/:fileId/sign', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/files/:fileId/sign', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (isProd && !hasStrongSigningSecret) {
       res.status(503).json({
         success: false,
@@ -1734,7 +1735,7 @@ export function createPortalRouter(options: {
       downloadUrl: `/api/portal/files/download/${encodeURIComponent(fileId)}?uid=${encodeURIComponent(userId)}&exp=${exp}&sig=${sig}`,
       expiresAt: new Date(exp * 1000).toISOString(),
     });
-  });
+  }));
 
   // Support Tickets (canonical /api/portal/support + backward-compatible /api/portal/support/tickets alias)
   const handleListSupportTickets = async (req: PortalAuthenticatedRequest, res: Response) => {
@@ -1830,33 +1831,33 @@ export function createPortalRouter(options: {
   router.post('/support/tickets/:ticketId/reply', handleReplySupportTicket);
 
   // Notifications
-  router.get('/notifications', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/notifications', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const notifications = await repo.listNotifications(req.portalUser!.id);
     res.status(200).json({ success: true, notifications });
-  });
+  }));
 
-  router.post('/notifications/:id/read', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/notifications/:id/read', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const ok = await repo.markNotificationRead(req.portalUser!.id, sanitizeText(req.params.id, 80));
     if (!ok) {
       res.status(404).json({ success: false, error: 'Notification not found.' });
       return;
     }
     res.status(200).json({ success: true });
-  });
+  }));
 
-  router.post('/notifications/read-all', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/notifications/read-all', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     await repo.markAllNotificationsRead(req.portalUser!.id);
     res.status(200).json({ success: true });
-  });
+  }));
 
   // Profile, Addresses & Settings
-  router.get('/profile', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/profile', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const [profile, addresses] = await Promise.all([repo.getProfile(userId), repo.listAddresses(userId)]);
     res.status(200).json({ success: true, profile, addresses });
-  });
+  }));
 
-  router.patch('/profile', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.patch('/profile', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const patch: Record<string, unknown> = {};
     if (typeof req.body?.firstName === 'string') patch.firstName = sanitizeText(req.body.firstName, 80);
@@ -1885,9 +1886,9 @@ export function createPortalRouter(options: {
 
     const profile = await repo.updateProfile(userId, patch);
     res.status(200).json({ success: true, profile });
-  });
+  }));
 
-  router.post('/addresses', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/addresses', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const line1 = sanitizeText(req.body?.line1, 200);
     const city = sanitizeText(req.body?.city, 100);
@@ -1907,19 +1908,19 @@ export function createPortalRouter(options: {
       isDefault: Boolean(req.body?.isDefault),
     });
     res.status(200).json({ success: true, address });
-  });
+  }));
 
-  router.delete('/addresses/:addressId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.delete('/addresses/:addressId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const ok = await repo.deleteAddress(req.portalUser!.id, sanitizeText(req.params.addressId, 80));
     if (!ok) {
       res.status(404).json({ success: false, error: 'Address not found.' });
       return;
     }
     res.status(200).json({ success: true });
-  });
+  }));
 
   // Security Settings (Reauthentication Required for Sensitive Changes)
-  router.get('/security/sessions', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/security/sessions', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const sessions = await repo.listUserSessions(req.portalUser!.id);
     res.status(200).json({
       success: true,
@@ -1933,18 +1934,18 @@ export function createPortalRouter(options: {
         isCurrent: s.tokenHash === req.portalSessionTokenHash,
       })),
     });
-  });
+  }));
 
-  router.delete('/security/sessions/:sessionId', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.delete('/security/sessions/:sessionId', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const ok = await repo.revokeSessionById(req.portalUser!.id, sanitizeText(req.params.sessionId, 80));
     if (!ok) {
       res.status(404).json({ success: false, error: 'Session not found.' });
       return;
     }
     res.status(200).json({ success: true });
-  });
+  }));
 
-  router.post('/security/change-password', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/change-password', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
@@ -1964,9 +1965,9 @@ export function createPortalRouter(options: {
       success: true,
       message: 'Password updated successfully. All other active sessions have been signed out.',
     });
-  });
+  }));
 
-  router.post('/security/request-email-change', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/request-email-change', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     const newEmail = sanitizeText(req.body?.newEmail, 254).toLowerCase();
@@ -1991,9 +1992,9 @@ export function createPortalRouter(options: {
       message: 'Verification code issued to confirm your new email address.',
       ...(isDevHelperEnabled ? { devEmailChangeToken: token } : {}),
     });
-  });
+  }));
 
-  router.post('/security/confirm-email-change', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/confirm-email-change', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const token = sanitizeText(req.body?.token, 200);
     const updated = await repo.confirmEmailChange(req.portalUser!.id, sha256Hex(token));
     if (!updated) {
@@ -2001,9 +2002,9 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, email: updated.email });
-  });
+  }));
 
-  router.post('/security/request-closure', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/request-closure', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const user = req.portalUser!;
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     const reason = sanitizeText(req.body?.reason, 500);
@@ -2017,10 +2018,10 @@ export function createPortalRouter(options: {
       accountStatus: updated.accountStatus,
       message: 'Account closure request submitted. Our compliance team will process closure while preserving statutory financial records.',
     });
-  });
+  }));
 
   // Future-Ready Permission-Scoped Client Portal Assistant (Strictly Read-Only Guidance)
-  router.post('/assistant/ask', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/assistant/ask', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const question = sanitizeText(req.body?.question, 800).toLowerCase();
     if (!question) {
@@ -2068,15 +2069,15 @@ export function createPortalRouter(options: {
       suggestedRoute,
       scopeNotice: 'Read-only client guidance scoped strictly to your authenticated account.',
     });
-  });
+  }));
 
   // ---- Customer Organization ----
-  router.get('/organization', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/organization', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const org = repo.getOrganization ? await repo.getOrganization(req.portalUser!.id) : null;
     res.status(200).json({ success: true, organization: org });
-  });
+  }));
 
-  router.patch('/organization', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.patch('/organization', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.upsertOrganization) {
       res.status(503).json({ success: false, error: 'Organization module unavailable.' });
       return;
@@ -2103,16 +2104,16 @@ export function createPortalRouter(options: {
       members,
     });
     res.status(200).json({ success: true, organization: org });
-  });
+  }));
 
   // ---- Promotions & Offers ----
-  router.get('/offers', async (_req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/offers', asyncRoute(async (_req: PortalAuthenticatedRequest, res: Response) => {
     const offers = repo.listDiscountCodes ? await repo.listDiscountCodes(false) : [];
     res.status(200).json({ success: true, offers });
-  });
+  }));
 
   // ---- Guest Cart Merge ----
-  router.post('/cart/merge', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/cart/merge', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const itemsRaw = Array.isArray(req.body?.items) ? req.body.items : [];
     const userId = req.portalUser!.id;
     const cart = await repo.getCart(userId);
@@ -2146,19 +2147,19 @@ export function createPortalRouter(options: {
 
     await repo.saveCart(cart);
     res.status(200).json({ success: true, mergedCount, cart });
-  });
+  }));
 
   // ---- Digital Entitlements & Downloads ----
-  router.get('/downloads', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/downloads', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const userId = req.portalUser!.id;
     const [entitlements, logs] = await Promise.all([
       repo.listDigitalEntitlements ? repo.listDigitalEntitlements(userId) : [],
       repo.listDigitalDownloadLogs ? repo.listDigitalDownloadLogs(userId) : [],
     ]);
     res.status(200).json({ success: true, entitlements, logs });
-  });
+  }));
 
-  router.post('/downloads/:entitlementId/download', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/downloads/:entitlementId/download', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.recordDigitalDownload) {
       res.status(503).json({ success: false, error: 'Digital downloads module unavailable.' });
       return;
@@ -2192,9 +2193,9 @@ export function createPortalRouter(options: {
       downloadLog: outcome.log,
       licenseManifest: manifest,
     });
-  });
+  }));
 
-  router.post('/downloads/:entitlementId/sign', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/downloads/:entitlementId/sign', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (isProd && !hasStrongSigningSecret) {
       res.status(503).json({
         success: false,
@@ -2234,10 +2235,10 @@ export function createPortalRouter(options: {
       signedDownloadUrl: signedPath,
       expiresAt: new Date(exp * 1000).toISOString(),
     });
-  });
+  }));
 
   // ---- Customer Optional TOTP MFA (Encrypted Secret + Replay Prevention + Recovery Codes) ----
-  router.get('/security/mfa', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/security/mfa', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const state = repo.getUserMfaState ? await repo.getUserMfaState(req.portalUser!.id) : { enabled: false };
     res.status(200).json({
       success: true,
@@ -2247,9 +2248,9 @@ export function createPortalRouter(options: {
         recoveryCodesRemaining: state.recoveryCodeHashes?.length || 0,
       },
     });
-  });
+  }));
 
-  router.post('/security/mfa/enroll', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/mfa/enroll', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.setUserMfaState) {
       res.status(503).json({ success: false, error: 'MFA unavailable.' });
       return;
@@ -2278,9 +2279,9 @@ export function createPortalRouter(options: {
       otpAuthUri: buildTotpOtpAuthUri(req.portalUser!.email, secret, 'OPHIREUM Client Portal'),
       recoveryCodes,
     });
-  });
+  }));
 
-  router.post('/security/mfa/confirm', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/mfa/confirm', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.getUserMfaState || !repo.setUserMfaState) {
       res.status(503).json({ success: false, error: 'MFA unavailable.' });
       return;
@@ -2330,9 +2331,9 @@ export function createPortalRouter(options: {
       enrolledAt: new Date().toISOString(),
     });
     res.status(200).json({ success: true, mfaEnabled: true });
-  });
+  }));
 
-  router.post('/security/mfa/disable', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/security/mfa/disable', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.setUserMfaState) {
       res.status(503).json({ success: false, error: 'MFA unavailable.' });
       return;
@@ -2344,15 +2345,15 @@ export function createPortalRouter(options: {
     }
     await repo.setUserMfaState(req.portalUser!.id, { enabled: false });
     res.status(200).json({ success: true, mfaEnabled: false });
-  });
+  }));
 
   // ---- Privacy, Consent Ledger & Personal Data Export (RA 10173 / GDPR) ----
-  router.get('/privacy/consents', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/privacy/consents', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const consents = repo.listConsents ? await repo.listConsents(req.portalUser!.id) : [];
     res.status(200).json({ success: true, consents });
-  });
+  }));
 
-  router.post('/privacy/consents', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.post('/privacy/consents', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.recordConsent) {
       res.status(503).json({ success: false, error: 'Consent ledger unavailable.' });
       return;
@@ -2373,22 +2374,22 @@ export function createPortalRouter(options: {
       userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
     });
     res.status(201).json({ success: true, consent });
-  });
+  }));
 
-  router.get('/privacy/export', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/privacy/export', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     if (!repo.exportUserPersonalData) {
       res.status(503).json({ success: false, error: 'Data export unavailable.' });
       return;
     }
     const exportBundle = await repo.exportUserPersonalData(req.portalUser!.id);
     res.status(200).json({ success: true, exportBundle });
-  });
+  }));
 
   // ---- Feature-Flag Gated, Tenant-Isolated Client AI Workspaces (Phase 22.17) ----
   const derivePortalTenantScope = (user: PortalUserRecord): string =>
     `client_${user.id.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`;
 
-  router.get('/ai-workspace', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/ai-workspace', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const cc = options.commandCenterService;
     if (!cc || !cc.isClientAiWorkspacesEnabled()) {
       res.status(403).json({
@@ -2405,9 +2406,9 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, workspace: outcome.workspace });
-  });
+  }));
 
-  router.get('/ai-workspace/:tenantScope', async (req: PortalAuthenticatedRequest, res: Response) => {
+  router.get('/ai-workspace/:tenantScope', asyncRoute(async (req: PortalAuthenticatedRequest, res: Response) => {
     const cc = options.commandCenterService;
     if (!cc || !cc.isClientAiWorkspacesEnabled()) {
       res.status(403).json({
@@ -2425,7 +2426,7 @@ export function createPortalRouter(options: {
       return;
     }
     res.status(200).json({ success: true, workspace: outcome.workspace });
-  });
+  }));
 
   return router;
 }

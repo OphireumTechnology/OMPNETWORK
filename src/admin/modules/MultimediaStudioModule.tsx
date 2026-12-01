@@ -975,6 +975,7 @@ export const StudioProjectsModule: React.FC<{
                     </div>
                     <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
                       <select
+                        aria-label="Asset type"
                         value={assetKind}
                         onChange={(e) => {
                           const next = e.target.value as StudioMediaKind;
@@ -992,6 +993,7 @@ export const StudioProjectsModule: React.FC<{
                       </select>
                       <input
                         required
+                        id="studio-asset-title"
                         value={assetTitle}
                         onChange={(e) => setAssetTitle(e.target.value)}
                         placeholder="Asset / Deliverable Title"
@@ -1006,6 +1008,7 @@ export const StudioProjectsModule: React.FC<{
                         className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                       />
                       <input
+                        id="studio-asset-storage"
                         value={assetStorageKey}
                         onChange={(e) => setAssetStorageKey(e.target.value)}
                         placeholder="Optional Private Storage Key (e.g., studio/cut-v1.mp4)"
@@ -1144,6 +1147,7 @@ export const StudioProjectsModule: React.FC<{
                     <div className="mt-3 space-y-2">
                       <textarea
                         rows={2}
+                        id="studio-approval-note"
                         value={approvalNote}
                         onChange={(e) => setApprovalNote(e.target.value)}
                         placeholder="Add QA sign-off note or requested revision details..."

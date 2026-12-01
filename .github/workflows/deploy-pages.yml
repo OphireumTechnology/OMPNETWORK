@@ -132,7 +132,29 @@ jobs:
 
   playwright-e2e:
     needs: verify
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser_project: [chromium-desktop, firefox-desktop, webkit-desktop, tablet, mobile]
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ophireum_ci
+          POSTGRES_PASSWORD: ophireum_ci_password
+          POSTGRES_DB: ophireum_browser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_PROVIDER: postgres
+      DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_browser
+      DATABASE_SSL: 'false'
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -146,10 +168,38 @@ jobs:
       - name: Install dependencies cleanly
         run: npm ci --include=optional --no-audit --no-fund
 
+      - name: Apply and verify all browser database migrations
+        run: |
+          npm run db:migrate:dry-run
+          npm run db:migrate
+          npm run db:migrate
+
+      - name: Install Playwright system dependencies (bounded transient network retry)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if npx playwright install-deps chromium firefox webkit 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eiq 'Failed to fetch.*(Connection failed|Connection timed out|Could not connect|Temporary failure resolving|Connection reset|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)|Temporary failure resolving|Could not resolve' "$log"; then
+              echo "Non-transient dependency installation failure; refusing retry."
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Dependency installation failed after three attempts."
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+
       - name: Install Playwright browsers (Chromium, Firefox, WebKit)
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: npx playwright install chromium firefox webkit
 
       - name: Targeted WebKit Desktop & iPad Pro 11 Voice Stability Gate (3 consecutive runs, retries=0)
+        if: matrix.browser_project == 'webkit-desktop'
         run: |
           for i in 1 2 3; do
             echo "=== Release Gate WebKit + Tablet Voice Run ${i}/3 (retries=0) ==="
@@ -157,13 +207,15 @@ jobs:
           done
 
       - name: Execute full Playwright Multi-Browser Desktop, Tablet, Mobile & Navigation E2E Suite
-        run: npm run test:e2e
+        env:
+          BROWSER_PROJECT: ${{ matrix.browser_project }}
+        run: npm run test:e2e -- --project="$BROWSER_PROJECT"
 
       - name: Upload failure diagnostics on E2E failure
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: deploy-pages-playwright-failure-artifacts
+          name: deploy-pages-playwright-failure-artifacts-${{ matrix.browser_project }}
           path: |
             test-results/**/trace.zip
             test-results/**/*.png

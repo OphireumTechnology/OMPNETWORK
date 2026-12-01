@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 import express, { Request, Response, Router } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { AdminAuthService, AuthenticatedAdminRequest } from '../auth';
@@ -90,7 +91,7 @@ export function createAiRouter(deps: {
   });
 
   // Public safe knowledge search (strictly public tenantScope & public role only)
-  router.get('/knowledge/search/public', async (req: Request, res: Response) => {
+  router.get('/knowledge/search/public', asyncRoute(async (req: Request, res: Response) => {
     const q = sanitizePlainText(req.query.q, 300);
     if (!q) {
       res.status(400).json({ success: false, error: 'Query parameter q is required.' });
@@ -112,7 +113,7 @@ export function createAiRouter(deps: {
       includeInternal: false,
     });
     res.status(200).json({ success: true, hits });
-  });
+  }));
 
   // Protected AI Workforce & Central Knowledge System routes
   router.get('/agents', authService.requirePermission('ai.read'), (_req: AuthenticatedAdminRequest, res: Response) => {
@@ -150,7 +151,7 @@ export function createAiRouter(deps: {
     });
   });
 
-  router.post('/jobs', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs', authService.requirePermission('ai.execute'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const admin = req.adminUser!;
     const code = sanitizePlainText(req.body?.agentCode, 10).toUpperCase();
     const agent = workforceService.getAgent(code);
@@ -207,9 +208,9 @@ export function createAiRouter(deps: {
       deduplicated: Boolean(job.deduplicated),
       job,
     });
-  });
+  }));
 
-  router.post('/jobs/claim', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs/claim', authService.requirePermission('ai.execute'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
     const leaseSeconds =
       typeof req.body?.leaseSeconds === 'number' && Number.isFinite(req.body.leaseSeconds)
@@ -226,9 +227,9 @@ export function createAiRouter(deps: {
       attemptCount: job.attemptCount,
     });
     res.status(200).json({ success: true, job });
-  });
+  }));
 
-  router.post('/jobs/:id/heartbeat', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs/:id/heartbeat', authService.requirePermission('ai.execute'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const jobId = sanitizePlainText(req.params.id, 80);
     const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
     const leaseSeconds =
@@ -241,9 +242,9 @@ export function createAiRouter(deps: {
       return;
     }
     res.status(200).json({ success: true, job: result.job });
-  });
+  }));
 
-  router.post('/jobs/:id/process', authService.requirePermission('ai.execute'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs/:id/process', authService.requirePermission('ai.execute'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const jobId = sanitizePlainText(req.params.id, 80);
     const workerId = sanitizePlainText(req.body?.workerId, 80) || `worker-${req.adminUser!.id}`;
     const result = await workforceService.processJob(jobId, workerId);
@@ -264,9 +265,9 @@ export function createAiRouter(deps: {
       deadLetter: result.deadLetter,
       error: result.error,
     });
-  });
+  }));
 
-  router.post('/jobs/:id/cancel', authService.requirePermission('ai.approve'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs/:id/cancel', authService.requirePermission('ai.approve'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const jobId = sanitizePlainText(req.params.id, 80);
     const reason = sanitizePlainText(req.body?.reason, 300) || undefined;
     const result = workforceService.cancelJob(jobId, req.adminUser!.email, reason);
@@ -278,9 +279,9 @@ export function createAiRouter(deps: {
       reason: result.job.cancelReason,
     });
     res.status(200).json({ success: true, job: result.job });
-  });
+  }));
 
-  router.post('/jobs/dead-letters/:id/replay', authService.requirePermission('ai.approve'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/jobs/dead-letters/:id/replay', authService.requirePermission('ai.approve'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const dlqId = sanitizePlainText(req.params.id, 80);
     const result = workforceService.replayDeadLetter(dlqId, req.adminUser!.email);
     if (result.error || !result.job) {
@@ -291,12 +292,12 @@ export function createAiRouter(deps: {
       deadLetterId: dlqId,
     });
     res.status(200).json({ success: true, job: result.job });
-  });
+  }));
 
   router.post(
     '/agents/:code/execute',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const code = sanitizePlainText(req.params.code, 10).toUpperCase();
       const prompt = sanitizePlainText(req.body?.prompt, 4000);
@@ -326,7 +327,7 @@ export function createAiRouter(deps: {
         success: true,
         execution: result.execution,
       });
-    }
+    })
   );
 
   router.get('/approvals', authService.requirePermission('ai.read'), (_req: AuthenticatedAdminRequest, res: Response) => {
@@ -339,7 +340,7 @@ export function createAiRouter(deps: {
   router.post(
     '/approvals/:id/decide',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const rawDecision = String(req.body?.decision || '').toLowerCase().trim();
       const decision =
@@ -369,13 +370,13 @@ export function createAiRouter(deps: {
         return;
       }
       res.status(200).json({ success: true, execution: result.execution });
-    }
+    })
   );
 
   router.post(
     '/approvals/:id/cancel',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const note = sanitizePlainText(req.body?.note, 500) || 'Cancelled via AI Governance Queue';
       const result = await workforceService.decideApproval(
@@ -390,7 +391,7 @@ export function createAiRouter(deps: {
         return;
       }
       res.status(200).json({ success: true, execution: result.execution });
-    }
+    })
   );
 
   // Central Knowledge System
@@ -407,7 +408,7 @@ export function createAiRouter(deps: {
   router.post(
     '/knowledge/documents',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const title = sanitizePlainText(req.body?.title, 180);
       const categoryRaw = sanitizePlainText(req.body?.category, 40) as KnowledgeDocumentRecord['category'];
@@ -446,14 +447,14 @@ export function createAiRouter(deps: {
       } catch (err: any) {
         res.status(400).json({ success: false, error: err?.message || 'Unable to ingest knowledge document.' });
       }
-    }
+    })
   );
 
   router.post(
     '/knowledge/upload',
     express.json({ limit: '4mb' }),
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const fileName = sanitizePlainText(req.body?.fileName, 180);
       const mimeType = sanitizePlainText(req.body?.mimeType, 100);
@@ -496,13 +497,13 @@ export function createAiRouter(deps: {
         document: outcome.document,
         injectionPatternsNeutralized: outcome.injectionPatternsNeutralized,
       });
-    }
+    })
   );
 
   router.post(
     '/knowledge/documents/:id/approve',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const doc = await knowledgeService.approveDocument(sanitizePlainText(req.params.id, 80), admin.email);
       if (!doc) {
@@ -514,13 +515,13 @@ export function createAiRouter(deps: {
         chunkCount: doc.chunkCount,
       });
       res.status(200).json({ success: true, document: doc });
-    }
+    })
   );
 
   router.post(
     '/knowledge/documents/:id/reindex',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const doc = await knowledgeService.reindexDocument(sanitizePlainText(req.params.id, 80), admin.email);
       if (!doc) {
@@ -532,13 +533,13 @@ export function createAiRouter(deps: {
         chunkCount: doc.chunkCount,
       });
       res.status(200).json({ success: true, document: doc });
-    }
+    })
   );
 
   router.post(
     '/knowledge/documents/:id/revoke',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const doc = await knowledgeService.revokeDocumentAccess(sanitizePlainText(req.params.id, 80));
       if (!doc) {
         res.status(404).json({ success: false, error: 'Knowledge document not found.' });
@@ -546,13 +547,13 @@ export function createAiRouter(deps: {
       }
       await audit(req, 'kb_document_revoked', 'knowledge_document', doc.id);
       res.status(200).json({ success: true, document: doc });
-    }
+    })
   );
 
   router.post(
     '/knowledge/documents/:id/quarantine',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const admin = req.adminUser!;
       const reason = sanitizePlainText(req.body?.reason, 400) || 'Quarantined by administrator';
       const doc = await knowledgeService.quarantineDocument(sanitizePlainText(req.params.id, 80), reason, admin.email);
@@ -562,13 +563,13 @@ export function createAiRouter(deps: {
       }
       await audit(req, 'kb_document_quarantined', 'knowledge_document', doc.id, { reason });
       res.status(200).json({ success: true, document: doc });
-    }
+    })
   );
 
   router.delete(
     '/knowledge/documents/:id',
     authService.requirePermission('ai.knowledge.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const docId = sanitizePlainText(req.params.id, 80);
       const deleted = await knowledgeService.deleteDocument(docId);
       if (!deleted) {
@@ -577,10 +578,10 @@ export function createAiRouter(deps: {
       }
       await audit(req, 'kb_document_deleted', 'knowledge_document', docId);
       res.status(200).json({ success: true });
-    }
+    })
   );
 
-  router.get('/knowledge/search', authService.requirePermission('ai.read'), async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.get('/knowledge/search', authService.requirePermission('ai.read'), asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const admin = req.adminUser!;
     const q = sanitizePlainText(req.query.q, 300);
     const tenantScope = sanitizePlainText(req.query.tenantScope, 80) || 'ophireum_internal';
@@ -602,9 +603,9 @@ export function createAiRouter(deps: {
       fallbackNotice: diagnostics.fallbackNotice,
       hits: diagnostics.hits,
     });
-  });
+  }));
 
-  router.post('/studio/blueprint', async (req: Request, res: Response) => {
+  router.post('/studio/blueprint', asyncRoute(async (req: Request, res: Response) => {
     const idea = sanitizePlainText(req.body?.idea || req.body?.prompt, 1500);
     if (!idea || idea.length < 8) {
       res.status(400).json({ success: false, error: 'Please describe your project idea (minimum 8 characters).' });
@@ -714,7 +715,7 @@ export function createAiRouter(deps: {
       blueprint,
       citations: kbHits.map((h) => h.citationLabel),
     });
-  });
+  }));
 
   // Centralized Capability-Based Gemini Model Registry (Phase 05)
   router.get(
@@ -735,7 +736,7 @@ export function createAiRouter(deps: {
   router.get(
     '/studio/projects',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const projects = await studioService.listProjects();
       res.status(200).json({
         success: true,
@@ -743,13 +744,13 @@ export function createAiRouter(deps: {
         adapters: studioService.getProviderAdapterStatus(),
         projects,
       });
-    }
+    })
   );
 
   router.post(
     '/studio/projects',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const title = sanitizePlainText(req.body?.title, 160);
       const clientOrganization = sanitizePlainText(req.body?.clientOrganization, 160);
       const creativeBrief = sanitizePlainText(req.body?.creativeBrief, 3000);
@@ -783,26 +784,26 @@ export function createAiRouter(deps: {
         targetFormat: project.targetFormat,
       });
       res.status(201).json({ success: true, project });
-    }
+    })
   );
 
   router.get(
     '/studio/projects/:id',
     authService.requirePermission('ai.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const project = await studioService.getProject(sanitizePlainText(req.params.id, 80));
       if (!project) {
         res.status(404).json({ success: false, error: 'Studio production project not found.' });
         return;
       }
       res.status(200).json({ success: true, project });
-    }
+    })
   );
 
   router.post(
     '/studio/projects/:id/assets',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.id, 80);
       const allowedKinds: StudioMediaKind[] = [
         'script',
@@ -848,13 +849,13 @@ export function createAiRouter(deps: {
         asset: outcome.asset,
         job: outcome.job,
       });
-    }
+    })
   );
 
   router.post(
     '/studio/projects/:id/subtitles',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.id, 80);
       const expectedVersion =
         typeof req.body?.expectedVersion === 'number' ? req.body.expectedVersion : undefined;
@@ -872,13 +873,13 @@ export function createAiRouter(deps: {
         srt: outcome.srt,
         asset: outcome.asset,
       });
-    }
+    })
   );
 
   router.post(
     '/studio/projects/:id/approve',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const projectId = sanitizePlainText(req.params.id, 80);
       const rawDecision = sanitizePlainText(req.body?.decision, 30);
       if (rawDecision !== 'approved' && rawDecision !== 'changes_requested') {
@@ -900,7 +901,7 @@ export function createAiRouter(deps: {
         deliveryReady: outcome.project.deliveryReady,
       });
       res.status(200).json({ success: true, project: outcome.project });
-    }
+    })
   );
 
   // =========================================================================
@@ -920,29 +921,29 @@ export function createAiRouter(deps: {
   router.get(
     '/command-center/overview',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const overview = await cc.getExecutiveOverview();
       res.status(200).json({ success: true, overview });
-    }
+    })
   );
 
   router.get(
     '/command-center/agents',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const directory = await cc.listAgentDirectory();
       res.status(200).json({ success: true, ...directory });
-    }
+    })
   );
 
   router.patch(
     '/command-center/agents/:code/config',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const role = req.adminUser?.role;
@@ -978,24 +979,24 @@ export function createAiRouter(deps: {
         modelId: outcome.config.modelId,
       });
       res.status(200).json({ success: true, config: outcome.config });
-    }
+    })
   );
 
   router.get(
     '/command-center/workflows',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const workflows = await cc.listWorkflowDefinitions();
       res.status(200).json({ success: true, total: workflows.length, workflows });
-    }
+    })
   );
 
   router.post(
     '/command-center/workflows',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const workflowCode = sanitizePlainText(req.body?.workflowCode, 40);
@@ -1032,13 +1033,13 @@ export function createAiRouter(deps: {
         status: outcome.workflow.status,
       });
       res.status(201).json({ success: true, workflow: outcome.workflow });
-    }
+    })
   );
 
   router.patch(
     '/command-center/workflows/:code',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const steps = Array.isArray(req.body?.steps) ? (req.body.steps as WorkflowStepDefinition[]) : [];
@@ -1072,13 +1073,13 @@ export function createAiRouter(deps: {
         stepCount: outcome.workflow.steps.length,
       });
       res.status(200).json({ success: true, workflow: outcome.workflow });
-    }
+    })
   );
 
   router.post(
     '/command-center/workflows/:code/publish',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const outcome = await cc.publishWorkflowDefinition(
@@ -1094,13 +1095,13 @@ export function createAiRouter(deps: {
         version: outcome.workflow.version,
       });
       res.status(200).json({ success: true, workflow: outcome.workflow });
-    }
+    })
   );
 
   router.post(
     '/command-center/workflows/:code/execute',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const workflowCode = sanitizePlainText(req.params.code, 40);
@@ -1124,25 +1125,25 @@ export function createAiRouter(deps: {
         pendingApprovalStepId: outcome.run.pendingApprovalStepId,
       });
       res.status(201).json({ success: true, run: outcome.run });
-    }
+    })
   );
 
   router.get(
     '/command-center/runs',
     authService.requirePermission('ai.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const limit = Number(req.query.limit || 50);
       const runs = await cc.listWorkflowRuns(Number.isFinite(limit) ? limit : 50);
       res.status(200).json({ success: true, total: runs.length, runs });
-    }
+    })
   );
 
   router.get(
     '/command-center/runs/:runId',
     authService.requirePermission('ai.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const run = await cc.getWorkflowRun(sanitizePlainText(req.params.runId, 80));
@@ -1151,13 +1152,13 @@ export function createAiRouter(deps: {
         return;
       }
       res.status(200).json({ success: true, run });
-    }
+    })
   );
 
   router.post(
     '/command-center/runs/:runId/approve',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const decision = sanitizePlainText(req.body?.decision, 20);
@@ -1182,13 +1183,13 @@ export function createAiRouter(deps: {
         status: outcome.run.status,
       });
       res.status(200).json({ success: true, run: outcome.run });
-    }
+    })
   );
 
   router.post(
     '/command-center/runs/:runId/cancel',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const outcome = await cc.cancelWorkflowRun({
@@ -1204,24 +1205,24 @@ export function createAiRouter(deps: {
         reason: outcome.run.cancelReason,
       });
       res.status(200).json({ success: true, run: outcome.run });
-    }
+    })
   );
 
   router.get(
     '/command-center/schedules',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const schedules = await cc.listSchedules();
       res.status(200).json({ success: true, total: schedules.length, schedules });
-    }
+    })
   );
 
   router.post(
     '/command-center/schedules',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const name = sanitizePlainText(req.body?.name, 140);
@@ -1254,13 +1255,13 @@ export function createAiRouter(deps: {
         cronExpression: outcome.schedule.cronExpression,
       });
       res.status(201).json({ success: true, schedule: outcome.schedule });
-    }
+    })
   );
 
   router.patch(
     '/command-center/schedules/:id/status',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const status = sanitizePlainText(req.body?.status, 20);
@@ -1275,13 +1276,13 @@ export function createAiRouter(deps: {
       }
       await audit(req, 'ai_schedule_status_updated', 'ai_scheduled_operations', outcome.schedule.id, { status });
       res.status(200).json({ success: true, schedule: outcome.schedule });
-    }
+    })
   );
 
   router.post(
     '/command-center/schedules/trigger-due',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const outcome = await cc.triggerDueSchedules({
@@ -1294,23 +1295,23 @@ export function createAiRouter(deps: {
         skippedCount: outcome.skippedCount,
       });
       res.status(200).json({ success: true, ...outcome });
-    }
+    })
   );
 
   router.get(
     '/command-center/scheduler/status',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       res.status(200).json({ success: true, scheduler: cc.getSchedulerStatus() });
-    }
+    })
   );
 
   router.post(
     '/command-center/scheduler/recover',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const staleAfterMs =
@@ -1323,25 +1324,25 @@ export function createAiRouter(deps: {
         recoveredCount: recovery.recoveredCount,
       });
       res.status(200).json({ success: true, ...recovery });
-    }
+    })
   );
 
   router.get(
     '/command-center/evaluations',
     authService.requirePermission('ai.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const agentCode = sanitizePlainText(req.query.agentCode, 16) || undefined;
       const evaluations = await cc.listEvaluations(agentCode);
       res.status(200).json({ success: true, total: evaluations.length, evaluations });
-    }
+    })
   );
 
   router.post(
     '/command-center/evaluations/run',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const agentCode = sanitizePlainText(req.body?.agentCode, 16);
@@ -1364,13 +1365,13 @@ export function createAiRouter(deps: {
         overallStatus: outcome.evaluation.overallStatus,
       });
       res.status(201).json({ success: true, evaluation: outcome.evaluation });
-    }
+    })
   );
 
   router.get(
     '/command-center/workspaces',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const workspaces = await cc.listClientWorkspaces();
@@ -1380,13 +1381,13 @@ export function createAiRouter(deps: {
         total: workspaces.length,
         workspaces,
       });
-    }
+    })
   );
 
   router.post(
     '/command-center/workspaces',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const tenantScope = sanitizePlainText(req.body?.tenantScope, 64);
@@ -1412,35 +1413,35 @@ export function createAiRouter(deps: {
         tenantScope: outcome.workspace.tenantScope,
       });
       res.status(201).json({ success: true, workspace: outcome.workspace });
-    }
+    })
   );
 
   router.get(
     '/command-center/integrations',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const matrix = await cc.getIntegrationHealthMatrix();
       res.status(200).json({ success: true, ...matrix });
-    }
+    })
   );
 
   router.get(
     '/command-center/incidents',
     authService.requirePermission('ai.read'),
-    async (_req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (_req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const incidents = await cc.listIncidents();
       res.status(200).json({ success: true, total: incidents.length, incidents });
-    }
+    })
   );
 
   router.post(
     '/command-center/incidents',
     authService.requirePermission('ai.execute'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const severity = sanitizePlainText(req.body?.severity, 4);
@@ -1468,13 +1469,13 @@ export function createAiRouter(deps: {
         killSwitchActivated: incident.killSwitchActivated,
       });
       res.status(201).json({ success: true, incident });
-    }
+    })
   );
 
   router.patch(
     '/command-center/incidents/:id',
     authService.requirePermission('ai.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const cc = requireCommandCenter(res);
       if (!cc) return;
       const status = sanitizePlainText(req.body?.status, 24);
@@ -1494,7 +1495,7 @@ export function createAiRouter(deps: {
       }
       await audit(req, 'ai_command_incident_updated', 'ai_command_incidents', outcome.incident.id, { status });
       res.status(200).json({ success: true, incident: outcome.incident });
-    }
+    })
   );
 
   // Express error guard for StudioPersistenceUnavailableError & StudioConcurrencyConflictError

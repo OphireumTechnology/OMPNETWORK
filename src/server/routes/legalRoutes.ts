@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { COMPANY_CONFIG } from '../../data/companyConfig';
@@ -233,7 +234,7 @@ export function createLegalRouter(portalRepo: PortalRepository): Router {
     });
   });
 
-  router.post('/consents', async (req: Request, res: Response) => {
+  router.post('/consents', asyncRoute(async (req: Request, res: Response) => {
     const email = sanitizePlainText(req.body?.email, 180).toLowerCase();
     const policySlug = sanitizePlainText(req.body?.policySlug, 80).toLowerCase();
     const policy = OPHIREUM_LEGAL_POLICIES.find((p) => p.slug === policySlug);
@@ -254,7 +255,7 @@ export function createLegalRouter(portalRepo: PortalRepository): Router {
       userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
     });
     res.status(201).json({ success: true, consent: record });
-  });
+  }));
 
   router.post('/privacy-requests', (req: Request, res: Response) => {
     const requesterName = sanitizePlainText(req.body?.requesterName, 140);
