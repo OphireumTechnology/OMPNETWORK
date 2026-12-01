@@ -16,6 +16,7 @@ import {
 } from '../ai/providerGovernance';
 import {
   MultimediaStudioService,
+  StudioConcurrencyConflictError,
   StudioMediaKind,
   StudioProductionProject,
   StudioPersistenceUnavailableError,
@@ -1034,6 +1035,46 @@ export function createAiRouter(deps: {
     }
   );
 
+  router.patch(
+    '/command-center/workflows/:code',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const steps = Array.isArray(req.body?.steps) ? (req.body.steps as WorkflowStepDefinition[]) : [];
+      if (steps.length === 0) {
+        res.status(400).json({ success: false, error: 'At least one DAG step is required to publish a new workflow version.' });
+        return;
+      }
+      const outcome = await cc.updateWorkflowDefinition({
+        workflowCode: sanitizePlainText(req.params.code, 40),
+        name: sanitizePlainText(req.body?.name, 140) || undefined,
+        description:
+          typeof req.body?.description === 'string' ? sanitizePlainText(req.body.description, 600) : undefined,
+        category: sanitizePlainText(req.body?.category, 60) || undefined,
+        triggerType: ['manual', 'schedule', 'event', 'api'].includes(req.body?.triggerType)
+          ? req.body.triggerType
+          : undefined,
+        steps,
+        defaultBudgetUsd:
+          typeof req.body?.defaultBudgetUsd === 'number' ? req.body.defaultBudgetUsd : undefined,
+        updatedBy: req.adminUser!.email,
+        publishImmediately:
+          typeof req.body?.publishImmediately === 'boolean' ? req.body.publishImmediately : true,
+      });
+      if (outcome.error || !outcome.workflow) {
+        res.status(outcome.statusCode || 400).json({ success: false, error: outcome.error });
+        return;
+      }
+      await audit(req, 'ai_workflow_version_updated', 'ai_workflow_definitions', outcome.workflow.id, {
+        workflowCode: outcome.workflow.workflowCode,
+        version: outcome.workflow.version,
+        stepCount: outcome.workflow.steps.length,
+      });
+      res.status(200).json({ success: true, workflow: outcome.workflow });
+    }
+  );
+
   router.post(
     '/command-center/workflows/:code/publish',
     authService.requirePermission('ai.approve'),
@@ -1257,6 +1298,35 @@ export function createAiRouter(deps: {
   );
 
   router.get(
+    '/command-center/scheduler/status',
+    authService.requirePermission('ai.read'),
+    async (_req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      res.status(200).json({ success: true, scheduler: cc.getSchedulerStatus() });
+    }
+  );
+
+  router.post(
+    '/command-center/scheduler/recover',
+    authService.requirePermission('ai.approve'),
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const cc = requireCommandCenter(res);
+      if (!cc) return;
+      const staleAfterMs =
+        typeof req.body?.staleAfterMs === 'number' && Number.isFinite(req.body.staleAfterMs)
+          ? Math.max(0, Math.floor(req.body.staleAfterMs))
+          : 60_000;
+      const recovery = await cc.recoverInterruptedRunsOnStartup({ staleAfterMs });
+      await audit(req, 'ai_scheduler_interrupted_runs_recovered', 'ai_workflow_runs', undefined, {
+        scannedCount: recovery.scannedCount,
+        recoveredCount: recovery.recoveredCount,
+      });
+      res.status(200).json({ success: true, ...recovery });
+    }
+  );
+
+  router.get(
     '/command-center/evaluations',
     authService.requirePermission('ai.read'),
     async (req: AuthenticatedAdminRequest, res: Response) => {
@@ -1427,9 +1497,9 @@ export function createAiRouter(deps: {
     }
   );
 
-  // Express error guard for StudioPersistenceUnavailableError
+  // Express error guard for StudioPersistenceUnavailableError & StudioConcurrencyConflictError
   router.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
-    if (err instanceof StudioPersistenceUnavailableError) {
+    if (err instanceof StudioPersistenceUnavailableError || err instanceof StudioConcurrencyConflictError) {
       res.status(err.statusCode).json({ success: false, code: err.code, error: err.message });
       return;
     }

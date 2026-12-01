@@ -11,6 +11,17 @@ import {
   InnovationAgentEvaluationRecord,
   InnovationAgentExecutionRecord,
 } from './types';
+import { getCanonicalAgentByCode } from '../../shared/canonicalAgentRegistry';
+
+const INNOVATION_AGENT_CODE_SET: ReadonlySet<string> = new Set([
+  'I01', 'I02', 'I03', 'I04', 'I05', 'I06',
+  'I07', 'I08', 'I09', 'I10', 'I11', 'I12',
+  'I13', 'I14', 'I15', 'I16', 'I17', 'I18',
+]);
+
+export function isInnovationAgentCode(code: string): code is InnovationAgentCode {
+  return INNOVATION_AGENT_CODE_SET.has(code.trim().toUpperCase());
+}
 
 const EXEC_AND_OPS: AdminRole[] = ['super_admin', 'admin', 'operations_manager'];
 const ALL_INNOVATION_STAFF: AdminRole[] = [
@@ -867,7 +878,8 @@ export class InnovationAgentService {
     prompt: string,
     findings: Record<string, unknown>,
     citations: string[],
-    requireLiveProvider = false
+    requireLiveProvider = false,
+    overrides?: { modelOverride?: string; directiveOverride?: string }
   ): Promise<{
     outputText: string;
     modelUsed: string;
@@ -889,8 +901,20 @@ export class InnovationAgentService {
       };
     }
 
+    const effectiveAgent: InnovationAgentDefinition =
+      overrides?.modelOverride || overrides?.directiveOverride
+        ? {
+            ...agent,
+            defaultModel: overrides.modelOverride?.trim() || agent.defaultModel,
+            systemPrompt: overrides.directiveOverride?.trim()
+              ? `${agent.systemPrompt}\nCommand Center Active Directive: ${overrides.directiveOverride.trim()}`
+              : agent.systemPrompt,
+          }
+        : agent;
+
+    let providerAttemptedAndFailed = false;
     if (this.aiClient) {
-      const live = await this.callLiveProviderWithTimeoutAndRetry(agent, prompt, findings);
+      const live = await this.callLiveProviderWithTimeoutAndRetry(effectiveAgent, prompt, findings);
       if (live) {
         const estTokens = Math.ceil((prompt.length + live.text.length) / 4);
         return {
@@ -901,6 +925,7 @@ export class InnovationAgentService {
           estimatedCostUsd: Number(((estTokens / 1000) * 0.0005).toFixed(6)),
         };
       }
+      providerAttemptedAndFailed = true;
     }
 
     if (requireLiveProvider) {
@@ -917,7 +942,7 @@ export class InnovationAgentService {
     return {
       outputText: fallback.outputText,
       modelUsed: 'rule_based_fallback_engine',
-      executionMode: 'rule_based_fallback',
+      executionMode: providerAttemptedAndFailed ? 'provider_unavailable' : 'rule_based_fallback',
       recommendedActions: fallback.recommendedActions,
       estimatedCostUsd: 0,
     };
@@ -933,6 +958,9 @@ export class InnovationAgentService {
     targetResource?: string;
     context?: Record<string, unknown>;
     requireLiveProvider?: boolean;
+    forceApproval?: boolean;
+    modelOverride?: string;
+    directiveOverride?: string;
   }): Promise<{ execution?: InnovationAgentExecutionRecord; error?: string; statusCode?: number }> {
     if (process.env.INNOVATION_NETWORK_ENABLED === 'false') {
       return {
@@ -974,13 +1002,19 @@ export class InnovationAgentService {
       };
     }
 
+    const canonical = getCanonicalAgentByCode(agent.code);
     const tenantScope = (input.tenantScope || 'ophireum_internal').trim();
     const actionType = (input.actionType || (agent.requiresHumanApproval ? 'gated_advisory_draft' : 'read_only_analysis')).trim();
     const targetResource = (input.targetResource || agent.domain).trim();
-    const requiresApproval = agent.requiresHumanApproval || HIGH_IMPACT_ESCALATION_PATTERN.test(cleanPrompt);
+    const requiresApproval = Boolean(
+      input.forceApproval ||
+        agent.requiresHumanApproval ||
+        canonical?.requiresHumanApproval ||
+        HIGH_IMPACT_ESCALATION_PATTERN.test(cleanPrompt)
+    );
     const approvalScope = HIGH_IMPACT_ESCALATION_PATTERN.test(cleanPrompt)
       ? 'escalated_high_impact_approval'
-      : agent.requiresHumanApproval
+      : requiresApproval
         ? 'executive_human_approval'
         : 'standard_advisory';
     const now = new Date();
@@ -1020,7 +1054,7 @@ export class InnovationAgentService {
         status: 'pending_approval',
         requiresApproval: true,
         expiresAt,
-        executionMode: this.aiClient ? 'live_ai_provider' : 'rule_based_fallback',
+        executionMode: 'rule_based_fallback',
         outputText:
           'Execution held at mandatory human approval gate. A distinct authorized executive or compliance officer must verify the SHA-256 action hash before execution.',
         toolCalls: [],
@@ -1079,7 +1113,11 @@ export class InnovationAgentService {
         cleanPrompt,
         findings,
         citations,
-        Boolean(input.requireLiveProvider)
+        Boolean(input.requireLiveProvider),
+        {
+          modelOverride: input.modelOverride,
+          directiveOverride: input.directiveOverride,
+        }
       );
 
       if (synthesis.providerUnavailable) {

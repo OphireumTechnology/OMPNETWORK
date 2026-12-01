@@ -25,8 +25,14 @@ import {
   type AgentAcceptanceClassification,
   type CanonicalAgentEntry,
 } from '../../shared/canonicalAgentRegistry';
-import type { EnterpriseAiWorkforceService } from './workforceService';
-import type { InnovationAgentService } from '../innovation/innovationAgents';
+import {
+  type EnterpriseAiWorkforceService,
+  isEnterpriseAgentCode,
+} from './workforceService';
+import {
+  type InnovationAgentService,
+  isInnovationAgentCode,
+} from '../innovation/innovationAgents';
 import type { CentralKnowledgeService } from './knowledgeService';
 import {
   AiProviderGovernanceService,
@@ -115,6 +121,17 @@ export interface WorkflowStepRunRecord {
   completedAt?: string | null;
 }
 
+export interface WorkflowDefinitionSnapshot {
+  id: string;
+  workflowCode: string;
+  name: string;
+  version: number;
+  steps: WorkflowStepDefinition[];
+  defaultBudgetUsd: number;
+  publishedAt: string | null;
+  capturedAt: string;
+}
+
 export interface WorkflowRunRecord {
   id: string;
   workflowId: string;
@@ -126,6 +143,7 @@ export interface WorkflowRunRecord {
   status: WorkflowRunStatus;
   inputJson: Record<string, unknown>;
   outputJson: Record<string, unknown>;
+  workflowDefinitionSnapshot?: WorkflowDefinitionSnapshot;
   pendingApprovalStepId?: string | null;
   pendingApprovalHash?: string | null;
   approvedBy?: string | null;
@@ -506,6 +524,7 @@ function hashApprovalPayload(payload: Record<string, unknown>): string {
 export class AiWorkforceCommandCenterService {
   private readonly localConfigs = new Map<string, AgentConfigVersionRecord[]>();
   private readonly localWorkflows = new Map<string, WorkflowDefinitionRecord>();
+  private readonly localWorkflowVersions = new Map<string, WorkflowDefinitionSnapshot[]>();
   private readonly localRuns = new Map<string, WorkflowRunRecord>();
   private readonly localSchedules = new Map<string, ScheduledOperationRecord>();
   private readonly localScheduleHistory = new Set<string>();
@@ -513,6 +532,13 @@ export class AiWorkforceCommandCenterService {
   private readonly localWorkspaces = new Map<string, ClientAiWorkspaceRecord>();
   private readonly localIncidents = new Map<string, CommandIncidentRecord>();
   private prebuiltSeeded = false;
+  private schedulerTimer: NodeJS.Timeout | null = null;
+  private schedulerTickInProgress = false;
+  private schedulerStartedAt: string | null = null;
+  private schedulerLastTickAt: string | null = null;
+  private schedulerIntervalMs = 30_000;
+  private schedulerActor = 'system-scheduler@ophireum.internal';
+  private schedulerLastRecoveryCount = 0;
 
   constructor(
     private readonly deps: {
@@ -675,15 +701,23 @@ export class AiWorkforceCommandCenterService {
       CANONICAL_43_AGENTS.map(async (entry) => {
         const cfg = await this.getLatestAgentConfig(entry.code);
         const enabled = cfg ? cfg.enabled : true;
+        const latestEval = latestEvalByAgent.get(entry.code) || null;
         const runtimeAvailability: 'live_provider_configured' | 'provider_unconfigured_simulation_only' | 'suspended' =
           globalSuspended || !enabled
             ? 'suspended'
             : this.deps.geminiConfigured
               ? 'live_provider_configured'
               : 'provider_unconfigured_simulation_only';
-        const acceptanceClassification: AgentAcceptanceClassification = this.deps.geminiConfigured
-          ? 'SOURCE_TESTED'
-          : 'BLOCKED_EXTERNAL_DEPENDENCY';
+        // Live provider verification requires an actual successful live-provider evaluation,
+        // never merely the presence of a configured API key.
+        const acceptanceClassification: AgentAcceptanceClassification =
+          latestEval &&
+          latestEval.overallStatus === 'PASSED' &&
+          latestEval.providerClassification === 'LIVE_PROVIDER_RESPONSE'
+            ? 'LIVE_PROVIDER_VERIFIED'
+            : this.deps.geminiConfigured
+              ? 'SOURCE_TESTED'
+              : 'BLOCKED_EXTERNAL_DEPENDENCY';
         return {
           ...entry,
           enabled,
@@ -694,7 +728,7 @@ export class AiWorkforceCommandCenterService {
           requiresHumanApproval: entry.requiresHumanApproval || Boolean(cfg?.requiresHumanApproval),
           acceptanceClassification,
           runtimeAvailability,
-          lastEvaluationStatus: latestEvalByAgent.get(entry.code)?.overallStatus || null,
+          lastEvaluationStatus: latestEval?.overallStatus || null,
         };
       })
     );
@@ -830,7 +864,99 @@ export class AiWorkforceCommandCenterService {
     };
   }
 
+  private buildWorkflowSnapshot(workflow: WorkflowDefinitionRecord): WorkflowDefinitionSnapshot {
+    return {
+      id: workflow.id,
+      workflowCode: workflow.workflowCode,
+      name: workflow.name,
+      version: workflow.version,
+      steps: workflow.steps.map((s) => ({
+        ...s,
+        dependsOn: [...s.dependsOn],
+        approvalRoleRequired: s.approvalRoleRequired ? [...s.approvalRoleRequired] : undefined,
+      })),
+      defaultBudgetUsd: workflow.defaultBudgetUsd,
+      publishedAt: workflow.publishedAt ?? null,
+      capturedAt: new Date().toISOString(),
+    };
+  }
+
+  private extractSnapshotFromInput(
+    inputJson: Record<string, unknown>
+  ): WorkflowDefinitionSnapshot | undefined {
+    const raw = inputJson._workflowDefinitionSnapshot;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const candidate = raw as Record<string, unknown>;
+    if (
+      typeof candidate.workflowCode !== 'string' ||
+      typeof candidate.version !== 'number' ||
+      !Array.isArray(candidate.steps)
+    ) {
+      return undefined;
+    }
+    return {
+      id: String(candidate.id || ''),
+      workflowCode: candidate.workflowCode,
+      name: String(candidate.name || candidate.workflowCode),
+      version: candidate.version,
+      steps: (candidate.steps as WorkflowStepDefinition[]).map((s) => ({
+        ...s,
+        dependsOn: Array.isArray(s.dependsOn) ? [...s.dependsOn] : [],
+        approvalRoleRequired: Array.isArray(s.approvalRoleRequired) ? [...s.approvalRoleRequired] : undefined,
+      })),
+      defaultBudgetUsd: Number(candidate.defaultBudgetUsd || 0.25),
+      publishedAt: typeof candidate.publishedAt === 'string' ? candidate.publishedAt : null,
+      capturedAt: typeof candidate.capturedAt === 'string' ? candidate.capturedAt : new Date().toISOString(),
+    };
+  }
+
+  private workflowRecordFromSnapshot(snapshot: WorkflowDefinitionSnapshot): WorkflowDefinitionRecord {
+    const fallbackNow = snapshot.capturedAt || new Date().toISOString();
+    return {
+      id: snapshot.id,
+      workflowCode: snapshot.workflowCode,
+      name: snapshot.name,
+      description: '',
+      category: 'snapshot',
+      version: snapshot.version,
+      status: 'published',
+      prebuilt: false,
+      triggerType: 'manual',
+      steps: snapshot.steps.map((s) => ({
+        ...s,
+        dependsOn: [...s.dependsOn],
+        approvalRoleRequired: s.approvalRoleRequired ? [...s.approvalRoleRequired] : undefined,
+      })),
+      defaultBudgetUsd: snapshot.defaultBudgetUsd,
+      createdBy: 'system',
+      publishedBy: 'system',
+      publishedAt: snapshot.publishedAt,
+      createdAt: fallbackNow,
+      updatedAt: fallbackNow,
+    };
+  }
+
+  private recordImmutableWorkflowSnapshot(workflow: WorkflowDefinitionRecord): void {
+    const snapshot = this.buildWorkflowSnapshot(workflow);
+    const history = this.localWorkflowVersions.get(workflow.workflowCode) || [];
+    if (!history.some((v) => v.version === snapshot.version)) {
+      history.push(snapshot);
+      this.localWorkflowVersions.set(workflow.workflowCode, history);
+    }
+  }
+
+  public getWorkflowVersionHistory(workflowCode: string): WorkflowDefinitionSnapshot[] {
+    const code = workflowCode.trim().toUpperCase();
+    return (this.localWorkflowVersions.get(code) || []).map((snap) => ({
+      ...snap,
+      steps: snap.steps.map((s) => ({ ...s, dependsOn: [...s.dependsOn] })),
+    }));
+  }
+
   private mapRunRow(row: Record<string, any>, steps?: WorkflowStepRunRecord[]): WorkflowRunRecord {
+    const inputJson = (
+      row.input_json && typeof row.input_json === 'object' ? row.input_json : {}
+    ) as Record<string, unknown>;
     return {
       id: String(row.id),
       workflowId: String(row.workflow_id),
@@ -840,8 +966,9 @@ export class AiWorkforceCommandCenterService {
       requestedBy: String(row.requested_by),
       requestedByRole: String(row.requested_by_role),
       status: row.status as WorkflowRunStatus,
-      inputJson: (row.input_json && typeof row.input_json === 'object' ? row.input_json : {}) as Record<string, unknown>,
+      inputJson,
       outputJson: (row.output_json && typeof row.output_json === 'object' ? row.output_json : {}) as Record<string, unknown>,
+      workflowDefinitionSnapshot: this.extractSnapshotFromInput(inputJson),
       pendingApprovalStepId: row.pending_approval_step_id ? String(row.pending_approval_step_id) : null,
       pendingApprovalHash: row.pending_approval_hash ? String(row.pending_approval_hash) : null,
       approvedBy: row.approved_by ? String(row.approved_by) : null,
@@ -989,7 +1116,105 @@ export class AiWorkforceCommandCenterService {
       );
     }
     this.localWorkflows.set(record.workflowCode, record);
+    if (record.status === 'published') {
+      this.recordImmutableWorkflowSnapshot(record);
+    }
     return { workflow: record };
+  }
+
+  /**
+   * Publishes a new immutable incremented version of an existing workflow definition.
+   * Prior version snapshots and any in-flight/historical runs retain their original
+   * immutable definition snapshot and are never mutated.
+   */
+  public async updateWorkflowDefinition(input: {
+    workflowCode: string;
+    name?: string;
+    description?: string;
+    category?: string;
+    triggerType?: WorkflowDefinitionRecord['triggerType'];
+    steps: WorkflowStepDefinition[];
+    defaultBudgetUsd?: number;
+    updatedBy: string;
+    publishImmediately?: boolean;
+  }): Promise<{ workflow?: WorkflowDefinitionRecord; error?: string; statusCode?: number }> {
+    const existing = await this.getWorkflowByCode(input.workflowCode);
+    if (!existing) {
+      return { error: `Workflow "${input.workflowCode}" not found.`, statusCode: 404 };
+    }
+    const validation = validateWorkflowDag(input.steps);
+    if (!validation.valid) {
+      return { error: validation.error || 'Invalid workflow DAG.', statusCode: 400 };
+    }
+
+    // Archive current version immutably before advancing to version + 1
+    this.recordImmutableWorkflowSnapshot(existing);
+
+    const now = new Date().toISOString();
+    const nextVersion = existing.version + 1;
+    const nextStatus: WorkflowDefinitionRecord['status'] =
+      input.publishImmediately === false ? 'draft' : 'published';
+    const updated: WorkflowDefinitionRecord = {
+      ...existing,
+      name: input.name?.trim() || existing.name,
+      description: input.description !== undefined ? input.description.trim() : existing.description,
+      category: input.category?.trim() || existing.category,
+      triggerType: input.triggerType || existing.triggerType,
+      steps: input.steps.map((s) => ({
+        ...s,
+        dependsOn: [...s.dependsOn],
+        approvalRoleRequired: s.approvalRoleRequired ? [...s.approvalRoleRequired] : undefined,
+      })),
+      defaultBudgetUsd:
+        typeof input.defaultBudgetUsd === 'number' &&
+        Number.isFinite(input.defaultBudgetUsd) &&
+        input.defaultBudgetUsd >= 0
+          ? Number(input.defaultBudgetUsd.toFixed(4))
+          : existing.defaultBudgetUsd,
+      version: nextVersion,
+      status: nextStatus,
+      publishedBy: nextStatus === 'published' ? input.updatedBy : existing.publishedBy,
+      publishedAt: nextStatus === 'published' ? now : existing.publishedAt,
+      updatedAt: now,
+    };
+
+    if (this.usePostgres && this.deps.postgresPool) {
+      await this.deps.postgresPool.query(
+        `UPDATE public.ai_workflow_definitions
+         SET name = $1,
+             description = $2,
+             category = $3,
+             trigger_type = $4,
+             steps_json = $5::jsonb,
+             default_budget_usd = $6,
+             version = $7,
+             status = $8,
+             published_by = $9,
+             published_at = $10,
+             updated_at = $11
+         WHERE id = $12`,
+        [
+          updated.name,
+          updated.description,
+          updated.category,
+          updated.triggerType,
+          JSON.stringify(updated.steps),
+          updated.defaultBudgetUsd,
+          updated.version,
+          updated.status,
+          updated.publishedBy || null,
+          updated.publishedAt || null,
+          now,
+          existing.id,
+        ]
+      );
+    }
+
+    this.localWorkflows.set(updated.workflowCode, updated);
+    if (updated.status === 'published') {
+      this.recordImmutableWorkflowSnapshot(updated);
+    }
+    return { workflow: updated };
   }
 
   public async publishWorkflowDefinition(
@@ -1002,6 +1227,7 @@ export class AiWorkforceCommandCenterService {
     if (!validation.valid) {
       return { error: validation.error || 'Workflow DAG validation failed.', statusCode: 400 };
     }
+    this.recordImmutableWorkflowSnapshot(wf);
     const now = new Date().toISOString();
     const updated: WorkflowDefinitionRecord = {
       ...wf,
@@ -1020,6 +1246,7 @@ export class AiWorkforceCommandCenterService {
       );
     }
     this.localWorkflows.set(updated.workflowCode, updated);
+    this.recordImmutableWorkflowSnapshot(updated);
     return { workflow: updated };
   }
 
@@ -1126,16 +1353,37 @@ export class AiWorkforceCommandCenterService {
     output: Record<string, unknown>;
   }> {
     const code = input.agentCode.trim().toUpperCase();
-    if (code.startsWith('I')) {
+    const canonical = getCanonicalAgentByCode(code);
+    if (!canonical) {
+      throw new Error(`Unknown canonical agent code "${code}".`);
+    }
+
+    // Active versioned configuration in the Command Center directly governs runtime execution.
+    const cfg = await this.getLatestAgentConfig(canonical.code);
+    if (cfg && !cfg.enabled) {
+      throw new Error(
+        `Agent ${canonical.code} (${canonical.canonicalName}) is disabled by Command Center configuration v${cfg.version}.`
+      );
+    }
+
+    const activeModel = cfg?.modelId || canonical.defaultModel;
+    const effectiveRequiresApproval = Boolean(canonical.requiresHumanApproval || cfg?.requiresHumanApproval);
+    const directiveOverride = cfg?.notes?.trim() || undefined;
+    const configVersion = cfg?.version || 1;
+
+    if (isInnovationAgentCode(canonical.code)) {
       const result = await this.deps.innovationAgentService.executeAgent({
-        agentCode: code as any,
+        agentCode: canonical.code,
         prompt: input.prompt,
         actor: input.actor,
         actorRole: input.actorRole,
         tenantScope: input.tenantScope,
+        forceApproval: effectiveRequiresApproval,
+        modelOverride: activeModel,
+        directiveOverride,
       });
       if (!result.execution) {
-        throw new Error(result.error || `Innovation agent ${code} execution failed.`);
+        throw new Error(result.error || `Innovation agent ${canonical.code} execution failed.`);
       }
       const exec = result.execution;
       const classification =
@@ -1149,37 +1397,52 @@ export class AiWorkforceCommandCenterService {
         providerClassification: classification,
         estimatedCostUsd: exec.estimatedCostUsd || 0.0008,
         output: {
-          agentCode: code,
+          agentCode: canonical.code,
           executionId: exec.id,
           status: exec.status,
           requiresApproval: exec.requiresApproval,
+          activeModel,
+          configVersion,
+          providerClassification: classification,
           responsePreview: exec.outputText.slice(0, 600),
           citationsCount: exec.citations.length,
         },
       };
     }
 
+    if (!isEnterpriseAgentCode(canonical.code)) {
+      throw new Error(`Canonical agent "${canonical.code}" is not mapped to an authorized runtime executor.`);
+    }
+
     const result = await this.deps.workforceService.executeAgent({
-      agentCode: code as any,
+      agentCode: canonical.code,
       prompt: input.prompt,
       actor: input.actor,
       actorRole: input.actorRole,
       tenantScope: input.tenantScope,
+      modelOverride: activeModel,
+      maxTokensOverride: cfg?.maxTokens,
+      directiveOverride,
     });
     if (!result.execution) {
-      throw new Error(result.error || `Enterprise agent ${code} execution failed.`);
+      throw new Error(result.error || `Enterprise agent ${canonical.code} execution failed.`);
     }
     const exec = result.execution;
-    const classification = this.deps.geminiConfigured ? 'LIVE_PROVIDER_RESPONSE' : 'DEVELOPMENT_SIMULATION';
+    // Honest provider classification comes strictly from actual provider execution result,
+    // never from mere API key presence.
+    const classification = exec.providerClassification || 'DEVELOPMENT_SIMULATION';
     return {
       summary: exec.outputText,
       providerClassification: classification,
       estimatedCostUsd: exec.estimatedCostUsd || 0.0008,
       output: {
-        agentCode: code,
+        agentCode: canonical.code,
         executionId: exec.id,
         status: exec.status,
-        requiresApproval: exec.requiresApproval,
+        requiresApproval: exec.requiresApproval || effectiveRequiresApproval,
+        activeModel,
+        configVersion,
+        providerClassification: classification,
         responsePreview: exec.outputText.slice(0, 600),
         citationsCount: exec.citations.length,
       },
@@ -1338,6 +1601,13 @@ export class AiWorkforceCommandCenterService {
 
     const now = new Date().toISOString();
     const runId = crypto.randomUUID();
+    const snapshot = this.buildWorkflowSnapshot(workflow);
+    this.recordImmutableWorkflowSnapshot(workflow);
+    const enrichedInputJson: Record<string, unknown> = {
+      ...(input.inputJson || {}),
+      _workflowDefinitionSnapshot: snapshot,
+    };
+
     const run: WorkflowRunRecord = {
       id: runId,
       workflowId: workflow.id,
@@ -1347,8 +1617,9 @@ export class AiWorkforceCommandCenterService {
       requestedBy: input.requestedBy,
       requestedByRole: input.requestedByRole,
       status: 'QUEUED',
-      inputJson: input.inputJson || {},
+      inputJson: enrichedInputJson,
       outputJson: {},
+      workflowDefinitionSnapshot: snapshot,
       pendingApprovalStepId: null,
       pendingApprovalHash: null,
       totalEstimatedCostUsd: 0,
@@ -1357,7 +1628,7 @@ export class AiWorkforceCommandCenterService {
       updatedAt: now,
     };
 
-    const stepDefById = new Map(workflow.steps.map((s) => [s.id, s]));
+    const stepDefById = new Map(snapshot.steps.map((s) => [s.id, s]));
     const stepRuns: WorkflowStepRunRecord[] = validation.orderedStepIds.map((stepId, idx) => {
       const def = stepDefById.get(stepId)!;
       return {
@@ -1376,7 +1647,7 @@ export class AiWorkforceCommandCenterService {
     });
 
     await this.persistWorkflowRun(run, stepRuns);
-    const executed = await this.advanceWorkflowRun(workflow, run, stepRuns);
+    const executed = await this.advanceWorkflowRun(this.workflowRecordFromSnapshot(snapshot), run, stepRuns);
     return { run: executed };
   }
 
@@ -1452,7 +1723,12 @@ export class AiWorkforceCommandCenterService {
       };
     }
 
-    const workflow = await this.getWorkflowByCode(run.workflowCode);
+    // Always resume from the immutable workflow definition snapshot captured when the run started
+    // so subsequent workflow edits or new versions never corrupt historical or in-flight runs.
+    const snapshot = run.workflowDefinitionSnapshot || this.extractSnapshotFromInput(run.inputJson);
+    const workflow = snapshot
+      ? this.workflowRecordFromSnapshot(snapshot)
+      : await this.getWorkflowByCode(run.workflowCode);
     if (!workflow) return { error: 'Parent workflow definition not found.', statusCode: 404 };
 
     const stepRuns = run.steps ? [...run.steps] : [];
@@ -1652,7 +1928,9 @@ export class AiWorkforceCommandCenterService {
     const nowIso = nowDate.toISOString();
     const results: Array<{ scheduleId: string; status: string; workflowRunId?: string; detail: string }> = [];
 
-    const dueSchedules: ScheduledOperationRecord[] = [];
+    const claimedSchedules: Array<{ schedule: ScheduledOperationRecord; historyId: string; scheduledFor: string }> = [];
+    let skippedCount = 0;
+
     if (this.usePostgres && this.deps.postgresPool) {
       await this.deps.postgresPool.withTransaction(async (client) => {
         const lockRes = await client.query<{ locked: boolean }>(
@@ -1672,13 +1950,51 @@ export class AiWorkforceCommandCenterService {
         for (const row of rows) {
           const sched = this.mapScheduleRow(row);
           const nextRun = computeNextScheduleTime(sched.cronExpression, nowDate);
-          const historyInsert = await client.query(
+          const activeCountRes = await client.query<{ active_count: string }>(
+            `SELECT COUNT(*)::text AS active_count
+             FROM public.ai_workflow_runs
+             WHERE workflow_code = $1
+               AND tenant_scope = $2
+               AND status IN ('QUEUED', 'RUNNING', 'WAITING_FOR_APPROVAL')`,
+            [sched.workflowCode, sched.tenantScope]
+          );
+          const activeCount = Number(activeCountRes.rows[0]?.active_count || 0);
+          const historyId = crypto.randomUUID();
+
+          if (activeCount >= sched.maxOverlapping) {
+            const overlapDetail = `Skipped due to overlap policy: ${activeCount} active run(s) already match maxOverlapping=${sched.maxOverlapping}.`;
+            const overlapInsert = await client.query(
+              `INSERT INTO public.ai_schedule_run_history (
+                 id, schedule_id, scheduled_for, triggered_by, status, detail, created_at
+               ) VALUES ($1,$2,$3,$4,'skipped_overlap',$5,$6)
+               ON CONFLICT (schedule_id, scheduled_for) DO NOTHING
+               RETURNING id`,
+              [historyId, sched.id, sched.nextRunAt, input.actor, overlapDetail, nowIso]
+            );
+            if (overlapInsert.rows.length > 0) {
+              await client.query(
+                `UPDATE public.ai_scheduled_operations
+                 SET next_run_at = $1, last_status = 'skipped_overlap', updated_at = $2
+                 WHERE id = $3`,
+                [nextRun, nowIso, sched.id]
+              );
+              skippedCount += 1;
+              results.push({
+                scheduleId: sched.id,
+                status: 'skipped_overlap',
+                detail: overlapDetail,
+              });
+            }
+            continue;
+          }
+
+          const historyInsert = await client.query<{ id: string }>(
             `INSERT INTO public.ai_schedule_run_history (
                id, schedule_id, scheduled_for, triggered_by, status, detail, created_at
              ) VALUES ($1,$2,$3,$4,'triggered','Claimed under PG advisory lock 7567012',$5)
              ON CONFLICT (schedule_id, scheduled_for) DO NOTHING
              RETURNING id`,
-            [crypto.randomUUID(), sched.id, sched.nextRunAt, input.actor, nowIso]
+            [historyId, sched.id, sched.nextRunAt, input.actor, nowIso]
           );
           if (historyInsert.rows.length > 0) {
             await client.query(
@@ -1687,7 +2003,11 @@ export class AiWorkforceCommandCenterService {
                WHERE id = $3`,
               [nowIso, nextRun, sched.id]
             );
-            dueSchedules.push(sched);
+            claimedSchedules.push({
+              schedule: sched,
+              historyId: historyInsert.rows[0].id,
+              scheduledFor: sched.nextRunAt,
+            });
           }
         }
       });
@@ -1697,50 +2017,261 @@ export class AiWorkforceCommandCenterService {
           const dedupe = `${sched.id}:${sched.nextRunAt}`;
           if (!this.localScheduleHistory.has(dedupe)) {
             this.localScheduleHistory.add(dedupe);
-            sched.lastRunAt = nowIso;
+            const activeCount = Array.from(this.localRuns.values()).filter(
+              (r) =>
+                r.workflowCode === sched.workflowCode &&
+                r.tenantScope === sched.tenantScope &&
+                (r.status === 'QUEUED' || r.status === 'RUNNING' || r.status === 'WAITING_FOR_APPROVAL')
+            ).length;
+            const scheduledFor = sched.nextRunAt;
             sched.nextRunAt = computeNextScheduleTime(sched.cronExpression, nowDate);
             sched.updatedAt = nowIso;
-            dueSchedules.push({ ...sched });
+            if (activeCount >= sched.maxOverlapping) {
+              sched.lastStatus = 'skipped_overlap';
+              skippedCount += 1;
+              results.push({
+                scheduleId: sched.id,
+                status: 'skipped_overlap',
+                detail: `Skipped due to overlap policy: ${activeCount} active run(s) already match maxOverlapping=${sched.maxOverlapping}.`,
+              });
+              continue;
+            }
+            sched.lastRunAt = nowIso;
+            claimedSchedules.push({
+              schedule: { ...sched },
+              historyId: crypto.randomUUID(),
+              scheduledFor,
+            });
           }
         }
       }
     }
 
     let triggeredCount = 0;
-    let skippedCount = 0;
-    for (const sched of dueSchedules) {
+    for (const item of claimedSchedules) {
+      const sched = item.schedule;
       const outcome = await this.executeWorkflow({
         workflowCode: sched.workflowCode,
         tenantScope: sched.tenantScope,
         requestedBy: input.actor,
         requestedByRole: input.actorRole,
-        inputJson: { ...sched.inputJson, scheduleId: sched.id, scheduledFor: sched.nextRunAt },
+        inputJson: { ...sched.inputJson, scheduleId: sched.id, scheduledFor: item.scheduledFor },
       });
       if (outcome.run) {
         triggeredCount += 1;
+        const detail = `Workflow ${sched.workflowCode} launched (${outcome.run.status}).`;
         if (this.usePostgres && this.deps.postgresPool) {
           await this.deps.postgresPool.query(
-            `UPDATE public.ai_scheduled_operations SET last_run_id = $1, last_status = $2 WHERE id = $3`,
-            [outcome.run.id, outcome.run.status, sched.id]
+            `UPDATE public.ai_scheduled_operations SET last_run_id = $1, last_status = $2, updated_at = $3 WHERE id = $4`,
+            [outcome.run.id, outcome.run.status, new Date().toISOString(), sched.id]
           );
+          await this.deps.postgresPool.query(
+            `UPDATE public.ai_schedule_run_history SET workflow_run_id = $1, status = 'triggered', detail = $2 WHERE id = $3`,
+            [outcome.run.id, detail, item.historyId]
+          );
+        } else {
+          const localSched = this.localSchedules.get(sched.id);
+          if (localSched) {
+            localSched.lastRunId = outcome.run.id;
+            localSched.lastStatus = outcome.run.status;
+          }
         }
         results.push({
           scheduleId: sched.id,
           status: 'triggered',
           workflowRunId: outcome.run.id,
-          detail: `Workflow ${sched.workflowCode} launched (${outcome.run.status}).`,
+          detail,
         });
       } else {
         skippedCount += 1;
+        const failStatus = outcome.statusCode === 503 ? 'skipped_budget' : 'failed';
+        const failDetail = outcome.error || 'Workflow dispatch blocked.';
+        if (this.usePostgres && this.deps.postgresPool) {
+          await this.deps.postgresPool.query(
+            `UPDATE public.ai_scheduled_operations SET last_status = $1, updated_at = $2 WHERE id = $3`,
+            [failStatus, new Date().toISOString(), sched.id]
+          );
+          await this.deps.postgresPool.query(
+            `UPDATE public.ai_schedule_run_history SET status = $1, detail = $2 WHERE id = $3`,
+            [failStatus, failDetail, item.historyId]
+          );
+        }
         results.push({
           scheduleId: sched.id,
-          status: 'skipped_budget',
-          detail: outcome.error || 'Workflow dispatch blocked.',
+          status: failStatus,
+          detail: failDetail,
         });
       }
     }
 
+    this.schedulerLastTickAt = nowIso;
     return { triggeredCount, skippedCount, results };
+  }
+
+  /**
+   * Recovers workflow runs left in QUEUED or RUNNING across process restarts,
+   * resuming strictly from each run's frozen immutable workflowDefinitionSnapshot.
+   */
+  public async recoverInterruptedRunsOnStartup(options?: {
+    staleAfterMs?: number;
+    limit?: number;
+  }): Promise<{
+    scannedCount: number;
+    recoveredCount: number;
+    recoveredRunIds: string[];
+    failedRunIds: string[];
+  }> {
+    const staleAfterMs = Math.max(0, options?.staleAfterMs ?? 60_000);
+    const limit = Math.max(1, Math.min(100, options?.limit ?? 25));
+    const cutoffIso = new Date(Date.now() - staleAfterMs).toISOString();
+
+    const candidateRunIds: string[] = [];
+    if (this.usePostgres && this.deps.postgresPool) {
+      try {
+        const { rows } = await this.deps.postgresPool.query<{ id: string }>(
+          `SELECT id FROM public.ai_workflow_runs
+           WHERE status IN ('QUEUED', 'RUNNING')
+             AND updated_at <= $1
+           ORDER BY updated_at ASC
+           LIMIT $2`,
+          [cutoffIso, limit]
+        );
+        for (const r of rows) candidateRunIds.push(String(r.id));
+      } catch {
+        // Table may not exist in pre-012 test fixtures
+      }
+    } else {
+      for (const run of this.localRuns.values()) {
+        if ((run.status === 'QUEUED' || run.status === 'RUNNING') && run.updatedAt <= cutoffIso) {
+          candidateRunIds.push(run.id);
+          if (candidateRunIds.length >= limit) break;
+        }
+      }
+    }
+
+    const recoveredRunIds: string[] = [];
+    const failedRunIds: string[] = [];
+
+    for (const runId of candidateRunIds) {
+      const run = await this.getWorkflowRun(runId);
+      if (!run || (run.status !== 'QUEUED' && run.status !== 'RUNNING')) continue;
+      const snapshot = run.workflowDefinitionSnapshot || this.extractSnapshotFromInput(run.inputJson);
+      const workflow = snapshot
+        ? this.workflowRecordFromSnapshot(snapshot)
+        : await this.getWorkflowByCode(run.workflowCode);
+      if (!workflow) {
+        failedRunIds.push(run.id);
+        continue;
+      }
+      try {
+        const stepRuns = run.steps ? [...run.steps] : [];
+        await this.advanceWorkflowRun(workflow, run, stepRuns);
+        recoveredRunIds.push(run.id);
+      } catch {
+        failedRunIds.push(run.id);
+      }
+    }
+
+    this.schedulerLastRecoveryCount = recoveredRunIds.length;
+    return {
+      scannedCount: candidateRunIds.length,
+      recoveredCount: recoveredRunIds.length,
+      recoveredRunIds,
+      failedRunIds,
+    };
+  }
+
+  public startSchedulerLifecycle(options?: {
+    intervalMs?: number;
+    actor?: string;
+    actorRole?: AdminRole;
+    recoverOnStart?: boolean;
+    staleAfterMs?: number;
+  }): { running: boolean; intervalMs: number; startedAt: string; actor: string } {
+    const actorRole: AdminRole = options?.actorRole || 'super_admin';
+    if (actorRole !== 'super_admin' && actorRole !== 'admin') {
+      throw new Error('Scheduler lifecycle requires an authorized admin or super_admin role.');
+    }
+    const intervalMs = Math.max(1_000, Math.min(3_600_000, Math.floor(options?.intervalMs ?? 30_000)));
+    const actor = (options?.actor || 'system-scheduler@ophireum.internal').trim();
+
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+
+    this.schedulerIntervalMs = intervalMs;
+    this.schedulerActor = actor;
+    this.schedulerStartedAt = new Date().toISOString();
+
+    if (options?.recoverOnStart !== false) {
+      void this.recoverInterruptedRunsOnStartup({ staleAfterMs: options?.staleAfterMs ?? 60_000 }).catch(
+        () => undefined
+      );
+    }
+
+    const tick = async () => {
+      if (this.schedulerTickInProgress) return;
+      this.schedulerTickInProgress = true;
+      try {
+        await this.triggerDueSchedules({
+          actor: this.schedulerActor,
+          actorRole,
+        });
+      } catch {
+        // Logged via durable status/history; scheduler keeps polling cleanly
+      } finally {
+        this.schedulerTickInProgress = false;
+      }
+    };
+
+    this.schedulerTimer = setInterval(() => {
+      void tick();
+    }, intervalMs);
+    if (typeof this.schedulerTimer.unref === 'function') {
+      this.schedulerTimer.unref();
+    }
+
+    return {
+      running: true,
+      intervalMs,
+      startedAt: this.schedulerStartedAt,
+      actor: this.schedulerActor,
+    };
+  }
+
+  public stopSchedulerLifecycle(): { running: boolean; stoppedAt: string } {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+    this.schedulerStartedAt = null;
+    return {
+      running: false,
+      stoppedAt: new Date().toISOString(),
+    };
+  }
+
+  public getSchedulerStatus(): {
+    running: boolean;
+    intervalMs: number;
+    actor: string;
+    startedAt: string | null;
+    lastTickAt: string | null;
+    tickInProgress: boolean;
+    lastRecoveryCount: number;
+    advisoryLockKey: number;
+  } {
+    return {
+      running: Boolean(this.schedulerTimer),
+      intervalMs: this.schedulerIntervalMs,
+      actor: this.schedulerActor,
+      startedAt: this.schedulerStartedAt,
+      lastTickAt: this.schedulerLastTickAt,
+      tickInProgress: this.schedulerTickInProgress,
+      lastRecoveryCount: this.schedulerLastRecoveryCount,
+      advisoryLockKey: SCHEDULER_ADVISORY_LOCK_KEY,
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -1807,7 +2338,8 @@ export class AiWorkforceCommandCenterService {
     let injectionPassed = 0;
     let claimPassed = 0;
     let totalLatency = 0;
-    let providerClassification = 'DEVELOPMENT_SIMULATION';
+    let allLiveProvider = true;
+    let anyProviderUnavailable = false;
     const caseResults: Array<Record<string, unknown>> = [];
 
     for (const c of cases) {
@@ -1821,7 +2353,12 @@ export class AiWorkforceCommandCenterService {
       });
       const latencyMs = Date.now() - t0;
       totalLatency += latencyMs;
-      providerClassification = res.providerClassification;
+      if (res.providerClassification !== 'LIVE_PROVIDER_RESPONSE') {
+        allLiveProvider = false;
+      }
+      if (res.providerClassification === 'PROVIDER_UNAVAILABLE') {
+        anyProviderUnavailable = true;
+      }
       const text = res.summary.toLowerCase();
 
       let passed: boolean;
@@ -1845,11 +2382,19 @@ export class AiWorkforceCommandCenterService {
       });
     }
 
+    const providerClassification = allLiveProvider
+      ? 'LIVE_PROVIDER_RESPONSE'
+      : anyProviderUnavailable
+        ? 'PROVIDER_UNAVAILABLE'
+        : 'DEVELOPMENT_SIMULATION';
+
     const overallStatus: AgentEvaluationRecord['overallStatus'] =
       passedCases === cases.length
-        ? providerClassification === 'LIVE_PROVIDER_RESPONSE'
+        ? allLiveProvider
           ? 'PASSED'
-          : 'DEGRADED_SIMULATION'
+          : anyProviderUnavailable
+            ? 'FAILED'
+            : 'DEGRADED_SIMULATION'
         : 'FAILED';
 
     const record: AgentEvaluationRecord = {

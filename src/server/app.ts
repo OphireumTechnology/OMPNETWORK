@@ -41,7 +41,14 @@ import { buildAdminSessionCookieHeader } from './auth';
 import { DistributedRateLimiter } from './rateLimiter';
 import { CentralKnowledgeService } from './ai/knowledgeService';
 import { EnterpriseAiWorkforceService } from './ai/workforceService';
-import { MultimediaStudioService } from './ai/studioService';
+import { createClient } from '@supabase/supabase-js';
+import {
+  MultimediaStudioService,
+  StudioConcurrencyConflictError,
+  StudioPersistenceUnavailableError,
+  StudioStorageObjectVerifier,
+  createSupabaseStudioStorageVerifier,
+} from './ai/studioService';
 import { createAdminCommandRouter } from './routes/adminRoutes';
 import { createAiRouter } from './routes/aiRoutes';
 import { createLegalRouter } from './routes/legalRoutes';
@@ -90,6 +97,8 @@ export interface AppDependencies {
   sessionSecret?: string;
   rateLimitMaxOverride?: number;
   innovationPersistDir?: string | null;
+  studioStorageVerifier?: StudioStorageObjectVerifier | null;
+  enableCommandCenterScheduler?: boolean;
 }
 
 const APP_STARTED_AT = Date.now();
@@ -2502,7 +2511,24 @@ Tone & Voice Rules:
     pgPool: sharedPgPool || undefined,
   });
 
-  const studioService = new MultimediaStudioService(sharedPgPool, ai, aiGovernance);
+  let studioStorageVerifier: StudioStorageObjectVerifier | null = null;
+  if (deps.studioStorageVerifier !== undefined) {
+    studioStorageVerifier = deps.studioStorageVerifier;
+  } else {
+    const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+    const supaKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (supaUrl && supaKey) {
+      const storageClient = createClient(supaUrl, supaKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      studioStorageVerifier = createSupabaseStudioStorageVerifier(
+        storageClient,
+        (process.env.STUDIO_STORAGE_BUCKET || 'studio-assets').trim() || 'studio-assets'
+      );
+    }
+  }
+
+  const studioService = new MultimediaStudioService(sharedPgPool, ai, aiGovernance, studioStorageVerifier);
 
   const commandCenterService = new AiWorkforceCommandCenterService({
     postgresPool: sharedPgPool,
@@ -2518,6 +2544,19 @@ Tone & Voice Rules:
     geminiConfigured: Boolean(ai),
     commitSha: BUILD_COMMIT_SHA,
   });
+
+  const shouldStartScheduler =
+    deps.enableCommandCenterScheduler ??
+    (process.env.ENABLE_COMMAND_CENTER_SCHEDULER === 'true' && process.env.NODE_ENV !== 'test');
+  if (shouldStartScheduler) {
+    const intervalMs = Number(process.env.COMMAND_CENTER_SCHEDULER_INTERVAL_MS || 30000);
+    commandCenterService.startSchedulerLifecycle({
+      intervalMs: Number.isFinite(intervalMs) ? intervalMs : 30000,
+      actor: 'system-scheduler@ophireum.internal',
+      actorRole: 'super_admin',
+      recoverOnStart: true,
+    });
+  }
 
   app.use(
     '/api/portal',
@@ -2686,6 +2725,8 @@ Tone & Voice Rules:
       err instanceof ConversationConcurrencyError ||
       err instanceof ConversationForbiddenError ||
       err instanceof ConversationExpiredError ||
+      err instanceof StudioPersistenceUnavailableError ||
+      err instanceof StudioConcurrencyConflictError ||
       (err && typeof err === 'object' && (err.code === 'CRM_DATABASE_UNAVAILABLE' || err.code === 'STUDIO_DATABASE_UNAVAILABLE'))
     ) {
       res.status(err.statusCode || 503).json({
@@ -2740,6 +2781,7 @@ Tone & Voice Rules:
     });
 
   const close = async () => {
+    commandCenterService.stopSchedulerLifecycle();
     if (sharedPgPool) {
       await sharedPgPool.close();
     }

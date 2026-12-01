@@ -20,7 +20,11 @@ import {
 import { ENTERPRISE_AI_AGENTS } from '../src/server/ai/workforceService';
 import { INNOVATION_AI_AGENTS } from '../src/server/innovation/innovationAgents';
 import { EnterpriseCrmService, CrmPersistenceUnavailableError } from '../src/server/services/crmService';
-import { MultimediaStudioService, StudioPersistenceUnavailableError } from '../src/server/ai/studioService';
+import {
+  MultimediaStudioService,
+  StudioPersistenceUnavailableError,
+  type StudioStorageObjectVerifier,
+} from '../src/server/ai/studioService';
 import { CentralKnowledgeService, EmbeddingProviderUnavailableError } from '../src/server/ai/knowledgeService';
 import { TransactionalEmailService, type EmailTransport } from '../src/server/services/emailService';
 import {
@@ -236,21 +240,160 @@ test('DEF-053: CRM & Studio fail closed in production without PostgreSQL, enforc
   });
   assert.equal(conflict.statusCode, 409);
 
-  // Verified byteLength + 64-hex SHA-256 earns uploaded_verified
-  const validSha = crypto.createHash('sha256').update('verified-video-bytes').digest('hex');
-  const verified = await studio.registerAssetOrRenderJob({
+  // Client-supplied byteLength + SHA-256 WITHOUT an authorized storage verifier MUST remain unverified_storage_reference
+  const validPayload = Buffer.from('verified-video-bytes-ophireum-master-cut');
+  const validSha = crypto.createHash('sha256').update(validPayload).digest('hex');
+  const clientOnlyClaim = await studio.registerAssetOrRenderJob({
     projectId: proj.id,
     kind: 'video',
-    title: 'Master Cut Verified',
-    storageKey: 'private/studio/master-cut.mp4',
-    byteLength: 4_194_304,
+    title: 'Client Claim Without Storage Adapter',
+    storageKey: 'private/studio/client-claim.mp4',
+    byteLength: validPayload.byteLength,
     verifiedChecksumSha256: validSha,
     expectedVersion: 2,
     actor: 'producer@ophireum.test',
   });
-  assert.equal(verified.asset?.providerStatus, 'uploaded_verified');
-  assert.equal(verified.asset?.checksumSha256, validSha);
-  assert.equal(verified.project?.version, 3);
+  assert.equal(
+    clientOnlyClaim.asset?.providerStatus,
+    'unverified_storage_reference',
+    'Client-supplied checksum and byteLength alone must never be classified as uploaded_verified'
+  );
+  assert.equal(clientOnlyClaim.project?.version, 3);
+
+  // Path traversal storage keys are rejected (400)
+  const traversalAttempt = await studio.registerAssetOrRenderJob({
+    projectId: proj.id,
+    kind: 'video',
+    title: 'Traversal Attempt',
+    storageKey: '../secrets/private.key',
+    expectedVersion: 3,
+    actor: 'producer@ophireum.test',
+  });
+  assert.equal(traversalAttempt.statusCode, 400);
+
+  // Actual storage object verification via authorized storage adapter + atomic PG16 concurrency + ownership checks
+  const { pglite, rawQueryable, pool } = createPglitePool();
+  try {
+    await applyMigrationsWithQueryable(rawQueryable);
+    const verifiedBucket = new Map<
+      string,
+      { byteLength: number; checksumSha256: string; ownerTenantScope: string; ownerProjectId?: string }
+    >();
+    const storageVerifier: StudioStorageObjectVerifier = {
+      verifyStoredObject: async ({ storageKey }) => {
+        const obj = verifiedBucket.get(storageKey);
+        if (!obj) return null;
+        return {
+          exists: true,
+          storageKey,
+          byteLength: obj.byteLength,
+          sha256Checksum: obj.checksumSha256,
+          ownerTenantScope: obj.ownerTenantScope,
+          ownerProjectId: obj.ownerProjectId,
+        };
+      },
+    };
+
+    const pgStudio = new MultimediaStudioService(pool, null, undefined, storageVerifier);
+    const pgProj = await pgStudio.createProject({
+      title: 'PG Atomic Verified Spot',
+      clientOrganization: 'Clark Corp',
+      tenantScope: 'tenant_clark',
+      creativeBrief: '4K cinema commercial backed by verified private storage objects.',
+      createdBy: 'producer@ophireum.test',
+    });
+    assert.equal(pgProj.version, 1);
+
+    // Cross-tenant stored object is rejected with 403
+    verifiedBucket.set('private/studio/foreign-tenant.mp4', {
+      byteLength: validPayload.byteLength,
+      checksumSha256: validSha,
+      ownerTenantScope: 'tenant_other',
+    });
+    const forbiddenAsset = await pgStudio.registerAssetOrRenderJob({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      kind: 'video',
+      title: 'Cross-Tenant Reference',
+      storageKey: 'private/studio/foreign-tenant.mp4',
+      expectedVersion: 1,
+      actor: 'producer@ophireum.test',
+    });
+    assert.equal(forbiddenAsset.statusCode, 403);
+
+    // Authorized stored object with checksum mismatch against client claim is rejected with 400
+    verifiedBucket.set('private/studio/master-cut.mp4', {
+      byteLength: validPayload.byteLength,
+      checksumSha256: validSha,
+      ownerTenantScope: 'tenant_clark',
+      ownerProjectId: pgProj.id,
+    });
+    const badChecksum = await pgStudio.registerAssetOrRenderJob({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      kind: 'video',
+      title: 'Tampered Checksum Claim',
+      storageKey: 'private/studio/master-cut.mp4',
+      byteLength: validPayload.byteLength,
+      verifiedChecksumSha256: '0'.repeat(64),
+      expectedVersion: 1,
+      actor: 'producer@ophireum.test',
+    });
+    assert.equal(badChecksum.statusCode, 400);
+
+    // Authorized stored object verified by actual storage adapter earns uploaded_verified
+    const verified = await pgStudio.registerAssetOrRenderJob({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      kind: 'video',
+      title: 'Master Cut Verified',
+      storageKey: 'private/studio/master-cut.mp4',
+      byteLength: validPayload.byteLength,
+      verifiedChecksumSha256: validSha,
+      expectedVersion: 1,
+      actor: 'producer@ophireum.test',
+    });
+    assert.equal(verified.asset?.providerStatus, 'uploaded_verified');
+    assert.equal(verified.asset?.checksumSha256, validSha);
+    assert.equal(verified.asset?.byteLength, validPayload.byteLength);
+    assert.equal(verified.project?.version, 2);
+
+    // Atomic PostgreSQL concurrency check: stale version against PG16 returns 409 Conflict
+    const pgConflict = await pgStudio.registerAssetOrRenderJob({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      kind: 'video',
+      title: 'Stale PG Write',
+      expectedVersion: 1,
+      actor: 'producer@ophireum.test',
+    });
+    assert.equal(pgConflict.statusCode, 409);
+
+    // Maker-checker approval check when enforceDistinctApprover is active (403 on self-approval, 200 on distinct)
+    const selfApprove = await pgStudio.decideProductionApproval({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      decision: 'approved',
+      actor: 'producer@ophireum.test',
+      enforceDistinctApprover: true,
+      expectedVersion: 2,
+    });
+    assert.equal(selfApprove.statusCode, 403);
+
+    const distinctApprove = await pgStudio.decideProductionApproval({
+      projectId: pgProj.id,
+      tenantScope: 'tenant_clark',
+      decision: 'approved',
+      actor: 'executive-reviewer@ophireum.test',
+      enforceDistinctApprover: true,
+      expectedVersion: 2,
+    });
+    assert.equal(distinctApprove.project?.approvalStatus, 'approved');
+    assert.equal(distinctApprove.project?.deliveryReady, true);
+    assert.equal(distinctApprove.project?.version, 3);
+  } finally {
+    await pglite.close();
+  }
 });
 
 test('DEF-054: Password reset token is sent in-flight but redacted in durable outbox, and event emails use deterministic dedupe keys', async () => {
@@ -568,3 +711,341 @@ test('Phase 22: Migration 012 + Autonomous AI Workforce Command Center 22.0 full
     await pglite.close();
   }
 });
+
+test('Master Recovery 22.1 Repair 03: Honest live provider classification, config-governed execution, immutable workflow snapshots, and scheduler overlap & recovery', async () => {
+  const { pglite, rawQueryable, pool } = createPglitePool();
+  const capturedModels: string[] = [];
+  let shouldFailProvider = true;
+
+  const toggleableGeminiClient: any = {
+    models: {
+      generateContent: async (args: { model: string }) => {
+        capturedModels.push(args.model);
+        if (shouldFailProvider) {
+          throw new Error('Simulated upstream Gemini 503 outage');
+        }
+        return {
+          text: 'Verified live executive operations synthesis grounded in Ophireum Multimedia Production catalog.',
+        };
+      },
+    },
+  };
+
+  try {
+    await applyMigrationsWithQueryable(rawQueryable);
+    const { commandCenterService, close } = createApp({
+      postgresPool: pool,
+      geminiClient: toggleableGeminiClient,
+    });
+
+    try {
+      // 1. Failing configured provider MUST NOT be classified as LIVE_PROVIDER_RESPONSE
+      const failedEval = await commandCenterService.runAgentEvaluation({
+        agentCode: 'A00',
+        datasetName: 'honest-provider-outage-check',
+        executedBy: 'qa@ophireum.test',
+        actorRole: 'super_admin',
+      });
+      assert.equal(failedEval.evaluation?.providerClassification, 'PROVIDER_UNAVAILABLE');
+      assert.equal(failedEval.evaluation?.overallStatus, 'FAILED');
+
+      const dirBeforeLive = await commandCenterService.listAgentDirectory();
+      const a00Before = dirBeforeLive.agents.find((a) => a.code === 'A00');
+      assert.notEqual(
+        a00Before?.acceptanceClassification,
+        'LIVE_PROVIDER_VERIFIED',
+        'Configured key with failed provider call must never claim LIVE_PROVIDER_VERIFIED'
+      );
+
+      // 2. Actual successful live provider response earns LIVE_PROVIDER_RESPONSE + LIVE_PROVIDER_VERIFIED
+      shouldFailProvider = false;
+      const liveEval = await commandCenterService.runAgentEvaluation({
+        agentCode: 'A00',
+        datasetName: 'honest-provider-success-check',
+        executedBy: 'qa@ophireum.test',
+        actorRole: 'super_admin',
+      });
+      assert.equal(liveEval.evaluation?.providerClassification, 'LIVE_PROVIDER_RESPONSE');
+      assert.equal(liveEval.evaluation?.overallStatus, 'PASSED');
+
+      const dirAfterLive = await commandCenterService.listAgentDirectory();
+      const a00After = dirAfterLive.agents.find((a) => a.code === 'A00');
+      assert.equal(a00After?.acceptanceClassification, 'LIVE_PROVIDER_VERIFIED');
+
+      // 3. Versioned Command Center config actually controls runtime execution (model override + disabled block)
+      await commandCenterService.updateAgentConfig({
+        agentCode: 'A01',
+        enabled: true,
+        modelId: 'gemini-4-neon',
+        maxTokens: 2048,
+        notes: 'Apply strict executive QA directive.',
+        updatedBy: 'cto@ophireum.test',
+      });
+      const wfCustom = await commandCenterService.createWorkflowDefinition({
+        workflowCode: 'WF-MR22-CFG',
+        name: 'Config-Governed Immutable Test Flow',
+        steps: [
+          { id: 'step_a01', label: 'A01 Strategy', type: 'agent_task', agentCode: 'A01', dependsOn: [] },
+          { id: 'gate_exec', label: 'Exec Gate', type: 'human_approval', dependsOn: ['step_a01'] },
+          { id: 'step_v1_final', label: 'V1 Finalizer', type: 'agent_task', agentCode: 'A00', dependsOn: ['gate_exec'] },
+        ],
+        createdBy: 'cto@ophireum.test',
+        publishImmediately: true,
+      });
+      assert.equal(wfCustom.workflow?.version, 1);
+
+      // Start v1 run -> executes A01 with gemini-4-neon override and pauses at gate_exec
+      capturedModels.length = 0;
+      const v1RunRes = await commandCenterService.executeWorkflow({
+        workflowCode: 'WF-MR22-CFG',
+        requestedBy: 'requester@ophireum.test',
+        requestedByRole: 'admin',
+        inputJson: { brief: 'Immutable snapshot verification brief' },
+      });
+      assert.equal(v1RunRes.run?.status, 'WAITING_FOR_APPROVAL');
+      assert.equal(v1RunRes.run?.workflowVersion, 1);
+      assert.ok(
+        capturedModels.includes('gemini-4-neon'),
+        'Active Command Center modelId config must control actual agent execution'
+      );
+
+      // 4. Immutable workflow version bump: edit workflow to v2 with completely different final step
+      const wfV2 = await commandCenterService.updateWorkflowDefinition({
+        workflowCode: 'WF-MR22-CFG',
+        steps: [
+          { id: 'step_a01', label: 'A01 Strategy V2', type: 'agent_task', agentCode: 'A01', dependsOn: [] },
+          { id: 'step_v2_only', label: 'V2 Exclusive Step', type: 'agent_task', agentCode: 'A02', dependsOn: ['step_a01'] },
+        ],
+        updatedBy: 'cto@ophireum.test',
+        publishImmediately: true,
+      });
+      assert.equal(wfV2.workflow?.version, 2);
+
+      // Approve in-flight v1 run -> MUST resume and complete using exact v1 snapshot (step_v1_final, NOT step_v2_only)
+      const resumedV1 = await commandCenterService.decideWorkflowApproval({
+        runId: v1RunRes.run!.id,
+        decision: 'approved',
+        approverEmail: 'approver@ophireum.test',
+        approverRole: 'super_admin',
+        actionHash: v1RunRes.run!.pendingApprovalHash || undefined,
+      });
+      assert.equal(resumedV1.run?.status, 'SUCCEEDED');
+      assert.equal(resumedV1.run?.workflowVersion, 1);
+      const stepIds = (resumedV1.run?.steps || []).map((s) => s.stepId);
+      assert.deepEqual(stepIds, ['step_a01', 'gate_exec', 'step_v1_final']);
+      assert.equal(resumedV1.run?.workflowDefinitionSnapshot?.version, 1);
+
+      // 5. Disabling an agent in Command Center config ACTUALLY blocks runtime execution
+      await commandCenterService.updateAgentConfig({
+        agentCode: 'A01',
+        enabled: false,
+        updatedBy: 'cto@ophireum.test',
+      });
+      const disabledRun = await commandCenterService.executeWorkflow({
+        workflowCode: 'WF-MR22-CFG',
+        requestedBy: 'requester@ophireum.test',
+        requestedByRole: 'admin',
+        inputJson: { brief: 'Should fail because A01 is disabled' },
+      });
+      assert.equal(disabledRun.run?.status, 'FAILED');
+      assert.match(
+        disabledRun.run?.steps?.[0]?.errorMessage || '',
+        /disabled by Command Center configuration/i
+      );
+
+      // Re-enable A01 for subsequent checks
+      await commandCenterService.updateAgentConfig({
+        agentCode: 'A01',
+        enabled: true,
+        updatedBy: 'cto@ophireum.test',
+      });
+
+      // 6. Scheduler lifecycle + maxOverlapping enforcement + durable workflow_run_id history linkage + restart recovery
+      const schedStatus0 = commandCenterService.getSchedulerStatus();
+      assert.equal(schedStatus0.running, false);
+      const started = commandCenterService.startSchedulerLifecycle({
+        intervalMs: 60_000,
+        actor: 'system-scheduler@ophireum.internal',
+        actorRole: 'super_admin',
+        recoverOnStart: false,
+      });
+      assert.equal(started.running, true);
+      assert.equal(commandCenterService.getSchedulerStatus().running, true);
+
+      // Create schedule pointing at WF-01 (which pauses in WAITING_FOR_APPROVAL -> active overlapping run!)
+      const past1 = new Date(Date.now() - 120_000).toISOString();
+      const overlapSched = await commandCenterService.createSchedule({
+        name: 'Overlap Guarded WF-01',
+        workflowCode: 'WF-01',
+        tenantScope: 'overlap_tenant',
+        cronExpression: '*/5 * * * *',
+        maxOverlapping: 1,
+        nextRunAt: past1,
+        createdBy: 'cto@ophireum.test',
+      });
+      assert.ok(overlapSched.schedule);
+
+      const firstSweep = await commandCenterService.triggerDueSchedules({
+        actor: 'system-scheduler@ophireum.internal',
+        actorRole: 'super_admin',
+      });
+      assert.equal(firstSweep.triggeredCount, 1);
+      const launchedRunId = firstSweep.results[0]?.workflowRunId;
+      assert.ok(launchedRunId);
+
+      // Verify ai_schedule_run_history linked workflow_run_id durably in PostgreSQL
+      const histRes = await pool.query<{ workflow_run_id: string | null; status: string }>(
+        `SELECT workflow_run_id, status FROM public.ai_schedule_run_history WHERE schedule_id = $1`,
+        [overlapSched.schedule!.id]
+      );
+      assert.equal(histRes.rows[0]?.workflow_run_id, launchedRunId);
+      assert.equal(histRes.rows[0]?.status, 'triggered');
+
+      // Force schedule due again while the first WF-01 run is still WAITING_FOR_APPROVAL -> must skip_overlap!
+      const past2 = new Date(Date.now() - 60_000).toISOString();
+      await pool.query(`UPDATE public.ai_scheduled_operations SET next_run_at = $1 WHERE id = $2`, [
+        past2,
+        overlapSched.schedule!.id,
+      ]);
+      const overlapSweep = await commandCenterService.triggerDueSchedules({
+        actor: 'system-scheduler@ophireum.internal',
+        actorRole: 'super_admin',
+      });
+      assert.equal(overlapSweep.triggeredCount, 0);
+      assert.equal(overlapSweep.skippedCount, 1);
+      assert.equal(overlapSweep.results[0]?.status, 'skipped_overlap');
+
+      // 7. Startup recovery resumes an interrupted RUNNING workflow from its persisted snapshot
+      const interruptedRun = await commandCenterService.executeWorkflow({
+        workflowCode: 'WF-08',
+        tenantScope: 'recovery_tenant',
+        requestedBy: 'ops@ophireum.test',
+        requestedByRole: 'super_admin',
+        inputJson: { brief: 'Interrupted startup recovery test' },
+      });
+      assert.equal(interruptedRun.run?.status, 'SUCCEEDED');
+      // Simulate process crash mid-run: reset run to RUNNING and final step to PENDING in PG
+      await pool.query(
+        `UPDATE public.ai_workflow_runs SET status = 'RUNNING', completed_at = NULL, updated_at = NOW() - INTERVAL '5 minutes' WHERE id = $1`,
+        [interruptedRun.run!.id]
+      );
+      const lastStep = interruptedRun.run!.steps![interruptedRun.run!.steps!.length - 1];
+      await pool.query(
+        `UPDATE public.ai_workflow_step_runs SET status = 'PENDING', completed_at = NULL WHERE id = $1`,
+        [lastStep.id]
+      );
+
+      const recovery = await commandCenterService.recoverInterruptedRunsOnStartup({ staleAfterMs: 1_000 });
+      assert.equal(recovery.recoveredCount, 1);
+      assert.ok(recovery.recoveredRunIds.includes(interruptedRun.run!.id));
+      const recoveredReloaded = await commandCenterService.getWorkflowRun(interruptedRun.run!.id);
+      assert.equal(recoveredReloaded?.status, 'SUCCEEDED');
+
+      commandCenterService.stopSchedulerLifecycle();
+      assert.equal(commandCenterService.getSchedulerStatus().running, false);
+    } finally {
+      await close();
+    }
+  } finally {
+    await pglite.close();
+  }
+});
+
+test('Master Recovery 22.1 Repair 04: Migration 012 upgrade path from 000-011 on real PG16, strict RLS, indexes, and append-only trigger', async () => {
+  const { pglite, rawQueryable, pool } = createPglitePool();
+  const migrationsDir = path.resolve(process.cwd(), 'supabase', 'migrations');
+  const allFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => /^\d{3}_.+\.sql$/.test(f))
+    .sort();
+  const pre012Files = allFiles.filter((f) => !f.startsWith('012_'));
+  const file012 = allFiles.find((f) => f.startsWith('012_'));
+  assert.ok(file012, 'Migration 012 SQL file must exist');
+  assert.equal(pre012Files.length, 12, 'Migrations 000 through 011 (12 files) must remain intact');
+
+  const tmpPre012Dir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-mig-pre012-'));
+  try {
+    for (const file of pre012Files) {
+      fs.copyFileSync(path.join(migrationsDir, file), path.join(tmpPre012Dir, file));
+    }
+
+    // Step 1: Apply ONLY Migrations 000..011 using the real migration runner to simulate an existing production DB
+    const preRes = await applyMigrationsWithQueryable(rawQueryable, { migrationsDir: tmpPre012Dir });
+    assert.equal(preRes.applied.length, 12);
+
+    // Seed a pre-upgrade record in crm_leads (Migration 011) to verify zero data loss across upgrade
+    await pool.query(
+      `INSERT INTO public.crm_leads (id, lead_reference, full_name, email, organization_name, stage, created_by)
+       VALUES ($1, 'OPM-CRM-PRE012', 'Pre Upgrade Client', 'pre@ophireum.test', 'Pre Corp', 'new_lead', 'admin@ophireum.test')`,
+      [crypto.randomUUID()]
+    );
+
+    // Step 2: Apply Migration 012 via the production migration runner as an upgrade (verifying 000..011 checksums too)
+    const upgradeRes = await applyMigrationsWithQueryable(rawQueryable);
+    assert.deepEqual(upgradeRes.applied, [file012]);
+    assert.equal(upgradeRes.skipped.length, 12);
+
+    // Step 3: Verify pre-existing data survived intact
+    const survivingLead = await pool.query<{ lead_reference: string }>(
+      `SELECT lead_reference FROM public.crm_leads WHERE lead_reference = 'OPM-CRM-PRE012'`
+    );
+    assert.equal(survivingLead.rows.length, 1);
+
+    // Step 4: Verify all 9 Migration 012 tables exist with RLS enabled and zero USING (true) permissive policies
+    const expectedTables = [
+      'ai_agent_config_versions',
+      'ai_workflow_definitions',
+      'ai_workflow_runs',
+      'ai_workflow_step_runs',
+      'ai_scheduled_operations',
+      'ai_schedule_run_history',
+      'ai_agent_evaluations',
+      'ai_client_workspaces',
+      'ai_command_incidents',
+    ];
+    const rlsRes = await pool.query<{ relname: string; relrowsecurity: boolean }>(
+      `SELECT c.relname, c.relrowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])`,
+      [expectedTables]
+    );
+    assert.equal(rlsRes.rows.length, expectedTables.length);
+    for (const row of rlsRes.rows) {
+      assert.equal(row.relrowsecurity, true, `RLS must be enabled on ${row.relname}`);
+    }
+
+    const permissivePolicies = await pool.query<{ tablename: string; policyname: string }>(
+      `SELECT tablename, policyname FROM pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = ANY($1::text[])
+         AND (qual = 'true' OR with_check = 'true')`,
+      [expectedTables]
+    );
+    assert.equal(permissivePolicies.rows.length, 0, 'Migration 012 must not define permissive USING (true) policies');
+
+    // Step 5: Verify append-only trigger blocks UPDATE and DELETE on ai_agent_config_versions
+    const cfgId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO public.ai_agent_config_versions (id, agent_code, version, enabled, model_id, prompt_version, max_tokens, daily_spend_cap_usd, requires_human_approval, updated_by)
+       VALUES ($1, 'A00', 1, TRUE, 'gemini-4-hydrogen', '1.0.0', 2048, 1.0, FALSE, 'admin@ophireum.test')`,
+      [cfgId]
+    );
+    await assert.rejects(
+      () => pool.query(`UPDATE public.ai_agent_config_versions SET enabled = FALSE WHERE id = $1`, [cfgId]),
+      /append-only/i
+    );
+    await assert.rejects(
+      () => pool.query(`DELETE FROM public.ai_agent_config_versions WHERE id = $1`, [cfgId]),
+      /append-only/i
+    );
+
+    // Step 6: Verify idempotent re-run applies 0 migrations
+    const rerun = await applyMigrationsWithQueryable(rawQueryable);
+    assert.equal(rerun.applied.length, 0);
+  } finally {
+    fs.rmSync(tmpPre012Dir, { recursive: true, force: true });
+    await pglite.close();
+  }
+});
+
