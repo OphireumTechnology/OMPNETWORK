@@ -70,6 +70,11 @@ export class ResendEmailTransport implements EmailTransport {
       };
     }
 
+    // Preserve the configured corporate mailbox, but enforce the official display name.
+    const mailbox = (params.from.match(/<([^<>]+)>$/)?.[1] ?? params.from).trim();
+    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@ophireummultimedia\.com$/i.test(mailbox)) {
+      return { status: 'failed', error: 'Sender must use the authorized OPHIREUM corporate domain.' };
+    }
     try {
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -79,7 +84,7 @@ export class ResendEmailTransport implements EmailTransport {
           ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
         },
         body: JSON.stringify({
-          from: params.from,
+          from: `OPHIREUM MULTIMEDIA PRODUCTION <${mailbox}>`,
           to: [params.to],
           subject: params.subject,
           html: params.html,
