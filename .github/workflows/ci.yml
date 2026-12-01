@@ -150,7 +150,7 @@ jobs:
         run: npm run test:pg
 
   playwright-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: verify
     steps:
       - name: Checkout source
@@ -165,8 +165,29 @@ jobs:
       - name: Install dependencies cleanly from package-lock.json
         run: npm ci --include=optional --no-audit --no-fund
 
+      - name: Install Playwright system dependencies (bounded transient network retry)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if npx playwright install-deps chromium firefox webkit 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eiq 'Failed to fetch.*(Connection failed|Connection timed out|Could not connect|Temporary failure resolving|Connection reset|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)|Temporary failure resolving|Could not resolve' "$log"; then
+              echo "Non-transient dependency installation failure; refusing retry."
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Dependency installation failed after three attempts."
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+
       - name: Install Playwright browsers (Chromium, Firefox, WebKit)
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: npx playwright install chromium firefox webkit
 
       - name: Targeted WebKit Desktop & iPad Pro 11 Voice Stability Gate (3 consecutive runs, retries=0)
         run: |
