@@ -273,6 +273,8 @@ test('Recovery 15.0 — Public asset hygiene, CI/CD release protection gates, an
   assert.ok(deployYml.includes('needs: [verify, postgres-live-integration, playwright-e2e]'));
   assert.ok(deployYml.includes('needs: [verify, postgres-live-integration, playwright-e2e, build]'));
   assert.ok(deployYml.includes('--project=webkit-desktop --project=tablet --retries=0'));
+  const pagesBuildJob = deployYml.split('\n  build:\n')[1]?.split('\n  deploy:\n')[0] || '';
+  assert.match(pagesBuildJob, /npm exec -- vite build/, 'Pages must compile only the public frontend');
 
   // Non-destructive preservation of all 43 AI agents (25 Enterprise A00-A24 + 18 Innovation I01-I18) and 15 Innovation pages
   assert.equal(AI_WORKFORCE_AGENTS.length, 25);

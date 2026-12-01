@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 /**
  * OPHIREUM NETWORK — Unified Corporate Communications Center REST API (Master Development 24.0)
  *
@@ -90,14 +91,14 @@ export function createCommunicationsRouter(deps: {
   router.get(
     '/mailboxes',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const mailboxes = await service.listMailboxesForRole(req.adminUser!.role);
         res.json({ success: true, mailboxes });
       } catch (err) {
         handleCommsError(res, err, 'Failed to load authorized mailboxes.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -106,7 +107,7 @@ export function createCommunicationsRouter(deps: {
   router.get(
     '/messages',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const result = await service.listThreads(getActor(req), {
           mailbox: typeof req.query.mailbox === 'string' ? req.query.mailbox : 'all',
@@ -123,33 +124,33 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to list communications threads.');
       }
-    }
+    })
   );
 
   router.get(
     '/messages/:id',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const data = await service.getMessageById(getActor(req), String(req.params.id));
         res.json({ success: true, ...data });
       } catch (err) {
         handleCommsError(res, err, 'Failed to fetch email message.');
       }
-    }
+    })
   );
 
   router.get(
     '/threads/:id',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const data = await service.getThreadDetail(getActor(req), String(req.params.id));
         res.json({ success: true, ...data });
       } catch (err) {
         handleCommsError(res, err, 'Failed to fetch conversation thread.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -158,7 +159,7 @@ export function createCommunicationsRouter(deps: {
   router.post(
     '/send',
     adminAuth.requirePermission('communications.send'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         const result = await service.sendCorporateEmail(getActor(req), {
@@ -184,13 +185,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to send corporate email.');
       }
-    }
+    })
   );
 
   router.post(
     '/reply',
     adminAuth.requirePermission('communications.send'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         if (!b.threadId) {
@@ -224,13 +225,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to send reply.');
       }
-    }
+    })
   );
 
   router.post(
     '/forward',
     adminAuth.requirePermission('communications.send'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         if (!b.threadId) {
@@ -262,7 +263,7 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to forward email.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -271,7 +272,7 @@ export function createCommunicationsRouter(deps: {
   router.get(
     '/drafts',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const drafts = await service.listDrafts(
           getActor(req),
@@ -281,13 +282,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to load drafts.');
       }
-    }
+    })
   );
 
   router.post(
     '/drafts',
     adminAuth.requirePermission('communications.draft'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         const draft = await service.saveDraft(getActor(req), {
@@ -311,13 +312,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to save draft.');
       }
-    }
+    })
   );
 
   router.patch(
     '/drafts/:id',
     adminAuth.requirePermission('communications.draft'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         const draft = await service.saveDraft(getActor(req), {
@@ -341,20 +342,20 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to update draft.');
       }
-    }
+    })
   );
 
   router.delete(
     '/drafts/:id',
     adminAuth.requirePermission('communications.draft'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         await service.deleteDraft(getActor(req), String(req.params.id));
         res.json({ success: true });
       } catch (err) {
         handleCommsError(res, err, 'Failed to delete draft.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -363,7 +364,7 @@ export function createCommunicationsRouter(deps: {
   router.post(
     '/messages/:id/read',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const unread = req.body?.unread === true;
         const thread = await service.updateMessageOrThreadFlag(getActor(req), String(req.params.id), unread ? 'unread' : 'read');
@@ -371,13 +372,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to update read status.');
       }
-    }
+    })
   );
 
   router.post(
     '/messages/:id/star',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const starred = req.body?.starred !== false;
         const thread = await service.updateMessageOrThreadFlag(getActor(req), String(req.params.id), starred ? 'star' : 'unstar');
@@ -385,13 +386,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to update star status.');
       }
-    }
+    })
   );
 
   router.post(
     '/messages/:id/archive',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const restore = req.body?.restore === true;
         const thread = await service.updateMessageOrThreadFlag(getActor(req), String(req.params.id), restore ? 'restore_inbox' : 'archive');
@@ -399,13 +400,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to archive thread.');
       }
-    }
+    })
   );
 
   router.post(
     '/messages/:id/trash',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const restore = req.body?.restore === true;
         const thread = await service.updateMessageOrThreadFlag(getActor(req), String(req.params.id), restore ? 'restore_inbox' : 'trash');
@@ -413,13 +414,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to move thread to trash.');
       }
-    }
+    })
   );
 
   router.post(
     '/messages/:id/assign',
     adminAuth.requirePermission('communications.assign'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         const thread = await service.assignThread(getActor(req), String(req.params.id), {
@@ -431,13 +432,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to assign thread.');
       }
-    }
+    })
   );
 
   router.patch(
     '/threads/:id/workflow',
     adminAuth.requirePermission('communications.assign'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const state = String(req.body?.workflowState || '').toUpperCase() as EmailWorkflowState;
         if (!VALID_WORKFLOW_STATES.has(state)) {
@@ -449,59 +450,59 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to update thread workflow state.');
       }
-    }
+    })
   );
 
   router.post(
     '/threads/:id/notes',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const note = await service.addInternalNote(getActor(req), String(req.params.id), String(req.body?.body || ''));
         res.status(201).json({ success: true, note });
       } catch (err) {
         handleCommsError(res, err, 'Failed to add internal note.');
       }
-    }
+    })
   );
 
   router.post(
     '/threads/:id/link',
     adminAuth.requirePermission('communications.assign'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const thread = await service.linkThreadToEntities(getActor(req), String(req.params.id), req.body || {});
         res.json({ success: true, thread });
       } catch (err) {
         handleCommsError(res, err, 'Failed to link business entities.');
       }
-    }
+    })
   );
 
   router.post(
     '/threads/:id/create-lead',
     adminAuth.requirePermission('communications.assign'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const result = await service.createCrmLeadFromThread(getActor(req), String(req.params.id), req.body || {});
         res.status(201).json({ success: true, ...result });
       } catch (err) {
         handleCommsError(res, err, 'Failed to create CRM lead from thread.');
       }
-    }
+    })
   );
 
   router.post(
     '/threads/:id/create-ticket',
     adminAuth.requirePermission('communications.assign'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const result = await service.createSupportTicketFromThread(getActor(req), String(req.params.id), req.body || {});
         res.status(201).json({ success: true, ...result });
       } catch (err) {
         handleCommsError(res, err, 'Failed to create support ticket from thread.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -510,7 +511,7 @@ export function createCommunicationsRouter(deps: {
   router.post(
     '/attachments',
     adminAuth.requirePermission('communications.send'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         const attachment = await service.uploadAttachment(getActor(req), {
@@ -524,13 +525,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to upload attachment.');
       }
-    }
+    })
   );
 
   router.get(
     '/attachments/:id/download',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const file = await service.downloadAttachment(getActor(req), String(req.params.id));
         res.setHeader('Content-Type', file.contentType || 'application/octet-stream');
@@ -541,7 +542,7 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to download attachment.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -550,7 +551,7 @@ export function createCommunicationsRouter(deps: {
   router.get(
     '/templates',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const templates = await service.listTemplates(
           typeof req.query.category === 'string' ? req.query.category : undefined,
@@ -560,65 +561,65 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to load email templates.');
       }
-    }
+    })
   );
 
   router.get(
     '/templates/:id',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const data = await service.getTemplateByIdOrKey(String(req.params.id));
         res.json({ success: true, ...data });
       } catch (err) {
         handleCommsError(res, err, 'Failed to load template details.');
       }
-    }
+    })
   );
 
   router.post(
     '/templates',
     adminAuth.requirePermission('communications.templates.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const template = await service.createTemplate(getActor(req), req.body || {});
         res.status(201).json({ success: true, template });
       } catch (err) {
         handleCommsError(res, err, 'Failed to create email template.');
       }
-    }
+    })
   );
 
   router.patch(
     '/templates/:id',
     adminAuth.requirePermission('communications.templates.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const template = await service.updateTemplate(getActor(req), String(req.params.id), req.body || {});
         res.json({ success: true, template });
       } catch (err) {
         handleCommsError(res, err, 'Failed to update email template.');
       }
-    }
+    })
   );
 
   router.post(
     '/templates/:id/approve',
     adminAuth.requirePermission('communications.templates.approve'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const template = await service.approveTemplate(getActor(req), String(req.params.id));
         res.json({ success: true, template });
       } catch (err) {
         handleCommsError(res, err, 'Failed to approve email template.');
       }
-    }
+    })
   );
 
   router.post(
     '/templates/:id/rollback',
     adminAuth.requirePermission('communications.templates.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const targetVersion = Number(req.body?.version);
         if (!Number.isFinite(targetVersion) || targetVersion < 1) {
@@ -630,13 +631,13 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to roll back email template.');
       }
-    }
+    })
   );
 
   router.post(
     '/templates/:id/preview',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const preview = await service.previewTemplate(
           String(req.params.id),
@@ -647,33 +648,33 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to preview email template.');
       }
-    }
+    })
   );
 
   router.get(
     '/signatures',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const signatures = await service.listSignatures(getActor(req));
         res.json({ success: true, signatures });
       } catch (err) {
         handleCommsError(res, err, 'Failed to load corporate signatures.');
       }
-    }
+    })
   );
 
   router.patch(
     '/signatures/:mailboxId',
     adminAuth.requirePermission('communications.settings.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const signature = await service.updateSignature(getActor(req), String(req.params.mailboxId), req.body || {});
         res.json({ success: true, signature });
       } catch (err) {
         handleCommsError(res, err, 'Failed to update corporate signature.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------
@@ -682,46 +683,46 @@ export function createCommunicationsRouter(deps: {
   router.get(
     '/delivery-events',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const events = await service.listDeliveryEvents(getActor(req), req.query.limit ? Number(req.query.limit) : 100);
         res.json({ success: true, events });
       } catch (err) {
         handleCommsError(res, err, 'Failed to fetch delivery events.');
       }
-    }
+    })
   );
 
   router.post(
     '/delivery/:id/retry',
     adminAuth.requirePermission('communications.retry'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const result = await service.retryDelivery(getActor(req), String(req.params.id));
         res.json({ success: true, ...result });
       } catch (err) {
         handleCommsError(res, err, 'Failed to retry email delivery.');
       }
-    }
+    })
   );
 
   router.get(
     '/settings',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const settings = await service.getSettings(getActor(req));
         res.json({ success: true, ...settings });
       } catch (err) {
         handleCommsError(res, err, 'Failed to load communications settings.');
       }
-    }
+    })
   );
 
   router.patch(
     '/settings',
     adminAuth.requirePermission('communications.settings.write'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const b = req.body || {};
         if (b.suppressEmail) {
@@ -746,26 +747,26 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to update communications settings.');
       }
-    }
+    })
   );
 
   router.get(
     '/analytics',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const analytics = await service.getAnalytics(getActor(req));
         res.json({ success: true, analytics });
       } catch (err) {
         handleCommsError(res, err, 'Failed to compute communications analytics.');
       }
-    }
+    })
   );
 
   router.get(
     '/analytics/export.csv',
     adminAuth.requirePermission('communications.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const csv = await service.exportAnalyticsCsv(getActor(req));
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -774,20 +775,20 @@ export function createCommunicationsRouter(deps: {
       } catch (err) {
         handleCommsError(res, err, 'Failed to export communications analytics CSV.');
       }
-    }
+    })
   );
 
   router.get(
     '/audit-logs',
     adminAuth.requirePermission('communications.audit.read'),
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       try {
         const logs = await service.listAuditLogs(getActor(req), req.query.limit ? Number(req.query.limit) : 100);
         res.json({ success: true, logs });
       } catch (err) {
         handleCommsError(res, err, 'Failed to load communications audit logs.');
       }
-    }
+    })
   );
 
   // ---------------------------------------------------------------------------

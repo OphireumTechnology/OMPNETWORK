@@ -2,6 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3000';
 
+const storageFixtureUrl = 'http://127.0.0.1:3099';
+
 const chromiumMediaLaunchOptions = {
   args: [
     '--use-fake-ui-for-media-stream',
@@ -37,7 +39,13 @@ export default defineConfig({
   },
   webServer: process.env.PLAYWRIGHT_SKIP_WEBSERVER
     ? undefined
-    : {
+    : [
+      {
+        command: 'node e2e/studio-storage-fixture.mjs',
+        url: `${storageFixtureUrl}/healthz`,
+        reuseExistingServer: false,
+      },
+      {
         command: 'npm run dev',
         url: `${baseURL}/api/health`,
         reuseExistingServer: !process.env.CI,
@@ -45,12 +53,15 @@ export default defineConfig({
         env: {
           ...process.env,
           PORT: '3000',
+          SUPABASE_URL: storageFixtureUrl,
+          SUPABASE_SERVICE_ROLE_KEY: 'local-playwright-studio-storage-fixture',
           ADMIN_BOOTSTRAP_EMAIL: process.env.ADMIN_BOOTSTRAP_EMAIL || 'e2e-admin@ophireum.test',
           ADMIN_BOOTSTRAP_PASSWORD: process.env.ADMIN_BOOTSTRAP_PASSWORD || 'OphireumE2EAdminPass!2026',
           ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET || 'ophireum-e2e-session-secret-0123456789abcdef',
           MFA_ENCRYPTION_KEY: process.env.MFA_ENCRYPTION_KEY || 'ophireum-e2e-mfa-encryption-key-0123456789abcdef',
         },
       },
+    ],
   projects: [
     // Chromium-based desktop target
     {

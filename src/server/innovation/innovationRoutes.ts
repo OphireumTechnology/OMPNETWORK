@@ -1,3 +1,4 @@
+import { asyncRoute } from '../asyncRoute';
 import crypto from 'crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import { AdminAuthService, AuthenticatedAdminRequest } from '../auth';
@@ -314,7 +315,7 @@ export function createInnovationRouter(deps: {
     res.json({ success: true, feedback: repo.listAcademyFeedback(targetId) });
   });
 
-  router.post('/academy/feedback', async (req: Request, res: Response) => {
+  router.post('/academy/feedback', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const rl = await publicWriteLimiter.checkDistributed(`inn_fb:${ip}`);
     if (!rl.allowed) {
@@ -340,7 +341,7 @@ export function createInnovationRouter(deps: {
       comments,
     });
     res.status(201).json({ success: true, feedback: created });
-  });
+  }));
 
   router.get('/certificates/verify/:code', (req: Request, res: Response) => {
     const code = sanitizePlainText(req.params.code, 48);
@@ -371,7 +372,7 @@ export function createInnovationRouter(deps: {
     res.json({ success: true, workshops: repo.listWorkshops() });
   });
 
-  router.post('/workshops/:id/register', async (req: Request, res: Response) => {
+  router.post('/workshops/:id/register', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const rl = await publicWriteLimiter.checkDistributed(`inn_ws:${ip}`);
     if (!rl.allowed) {
@@ -401,7 +402,7 @@ export function createInnovationRouter(deps: {
       return;
     }
     res.status(201).json({ success: true, waitlisted: Boolean(result.waitlisted), registration: result.registration });
-  });
+  }));
 
   const listPublicCommunityHandler = (_req: Request, res: Response) => {
     const projects = repo.listCommunityProjects().map(({ coordinatorEmail: _privateEmail, ...pub }) => pub);
@@ -415,7 +416,7 @@ export function createInnovationRouter(deps: {
   router.get('/community/public', listPublicCommunityHandler);
   router.get('/community', listPublicCommunityHandler);
 
-  router.post('/community/volunteers', async (req: Request, res: Response) => {
+  router.post('/community/volunteers', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const rl = await publicWriteLimiter.checkDistributed(`inn_vol:${ip}`);
     if (!rl.allowed) {
@@ -441,7 +442,7 @@ export function createInnovationRouter(deps: {
       skills,
     });
     res.status(201).json({ success: true, volunteer });
-  });
+  }));
 
   const publicResponsibleAiHandler = (_req: Request, res: Response) => {
     const incidents = repo.listAiIncidents();
@@ -516,7 +517,7 @@ export function createInnovationRouter(deps: {
   router.get('/agents/public', publicAgentsHandler);
   router.get('/workforce', publicAgentsHandler);
 
-  router.post('/applications', async (req: Request, res: Response) => {
+  router.post('/applications', asyncRoute(async (req: Request, res: Response) => {
     const idempKey = sanitizePlainText(req.headers['idempotency-key'], 120);
     if (idempKey) {
       const cached = repo.getIdempotentResponse(`app:${idempKey}`);
@@ -588,10 +589,10 @@ export function createInnovationRouter(deps: {
     const responseBody = { success: true, application: created };
     if (idempKey) repo.saveIdempotentResponse(`app:${idempKey}`, 201, responseBody);
     res.status(201).json(responseBody);
-  });
+  }));
 
   // D1 Business Registration + Readiness Assessments (both /business/* and /business-assessments)
-  router.post('/business/register', async (req: Request, res: Response) => {
+  router.post('/business/register', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const rl = await publicWriteLimiter.checkDistributed(`inn_breg:${ip}`);
     if (!rl.allowed) {
@@ -632,7 +633,7 @@ export function createInnovationRouter(deps: {
       privacyConsent,
     });
     res.status(201).json({ success: true, business });
-  });
+  }));
 
   const createBusinessAssessmentHandler = async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
@@ -682,7 +683,7 @@ export function createInnovationRouter(deps: {
   router.post('/business/assessments', createBusinessAssessmentHandler);
 
   // Live Interactive AI Demonstration Center endpoint (read-only sandboxed demo, rate-limited)
-  router.post('/demo/run', async (req: Request, res: Response) => {
+  router.post('/demo/run', asyncRoute(async (req: Request, res: Response) => {
     const ip = req.ip || 'unknown';
     const rl = await aiLimiter.checkDistributed(`inn_demo:${ip}`);
     if (!rl.allowed) {
@@ -773,7 +774,7 @@ export function createInnovationRouter(deps: {
         nextStep: 'Submit a full Business Readiness Assessment or Program Application for human specialist review.',
       },
     });
-  });
+  }));
 
   // -------------------------------------------------------------------------
   // CLIENT PORTAL AUTHENTICATED ENDPOINTS (Strict userId tenant isolation)
@@ -863,7 +864,7 @@ export function createInnovationRouter(deps: {
     res.json({ success: true, business: result.business });
   });
 
-  router.post('/portal/courses/:courseId/enroll', requirePortalUser, async (req: InnovationPortalRequest, res: Response) => {
+  router.post('/portal/courses/:courseId/enroll', requirePortalUser, asyncRoute(async (req: InnovationPortalRequest, res: Response) => {
     const user = req.portalUser!;
     const profile = await portalRepo.getProfile(user.id).catch(() => null);
     const studentName = sanitizePlainText(req.body?.studentName, 120) || profile?.fullName || user.email.split('@')[0];
@@ -882,12 +883,12 @@ export function createInnovationRouter(deps: {
       alreadyEnrolled: Boolean(result.alreadyEnrolled),
       enrollment: result.enrollment,
     });
-  });
+  }));
 
   router.post(
     '/portal/enrollments/:enrollmentId/progress',
     requirePortalUser,
-    async (req: InnovationPortalRequest, res: Response) => {
+    asyncRoute(async (req: InnovationPortalRequest, res: Response) => {
       const user = req.portalUser!;
       const enrollmentId = sanitizePlainText(req.params.enrollmentId, 80);
       const completedLessonId = sanitizePlainText(req.body?.completedLessonId, 80) || undefined;
@@ -920,10 +921,10 @@ export function createInnovationRouter(deps: {
         certificateIssued: Boolean(result.certificateIssued),
         enrollment: result.enrollment,
       });
-    }
+    })
   );
 
-  router.post('/portal/research-proposals', requirePortalUser, async (req: InnovationPortalRequest, res: Response) => {
+  router.post('/portal/research-proposals', requirePortalUser, asyncRoute(async (req: InnovationPortalRequest, res: Response) => {
     const user = req.portalUser!;
     const title = sanitizePlainText(req.body?.title, 180);
     const trackRaw = sanitizePlainText(req.body?.researchTrack, 60) as ResearchTrack;
@@ -950,7 +951,7 @@ export function createInnovationRouter(deps: {
       isPublic: false,
     });
     res.status(201).json({ success: true, project: created });
-  });
+  }));
 
   router.post('/portal/research/:id/artifacts', requirePortalUser, (req: InnovationPortalRequest, res: Response) => {
     const user = req.portalUser!;
@@ -976,7 +977,7 @@ export function createInnovationRouter(deps: {
     res.status(201).json({ success: true, project: result.project });
   });
 
-  router.post('/portal/community-organizations', requirePortalUser, async (req: InnovationPortalRequest, res: Response) => {
+  router.post('/portal/community-organizations', requirePortalUser, asyncRoute(async (req: InnovationPortalRequest, res: Response) => {
     const user = req.portalUser!;
     const organizationName = sanitizePlainText(req.body?.organizationName, 160);
     const coordinatorName = sanitizePlainText(req.body?.coordinatorName, 120) || user.email;
@@ -999,7 +1000,7 @@ export function createInnovationRouter(deps: {
       beneficiariesTarget: Number.isFinite(beneficiariesTarget) ? beneficiariesTarget : 50,
     });
     res.status(201).json({ success: true, project: created });
-  });
+  }));
 
   router.post('/portal/ai-incidents', requirePortalUser, (req: InnovationPortalRequest, res: Response) => {
     const user = req.portalUser!;
@@ -1139,7 +1140,7 @@ export function createInnovationRouter(deps: {
   router.patch(
     '/admin/applications/:id',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'operations_manager', 'project_manager'].includes(role)) {
         res.status(403).json({ success: false, error: 'Insufficient role to review program applications.' });
@@ -1171,7 +1172,7 @@ export function createInnovationRouter(deps: {
         })
         .catch(() => undefined);
       res.json({ success: true, application: updated });
-    }
+    })
   );
 
   // Admin Evidence Vault endpoints (Section 19)
@@ -1181,7 +1182,7 @@ export function createInnovationRouter(deps: {
     res.json({ success: true, documents: repo.listEvidenceDocuments({ entityType, entityId }) });
   });
 
-  router.post('/evidence/upload', authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/evidence/upload', authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const role = req.adminUser?.role;
     if (!role || !['super_admin', 'admin', 'operations_manager', 'finance_officer', 'project_manager', 'auditor'].includes(role)) {
       res.status(403).json({ success: false, error: 'Insufficient role to upload evidence documents.' });
@@ -1235,7 +1236,7 @@ export function createInnovationRouter(deps: {
       })
       .catch(() => undefined);
     res.status(201).json({ success: true, document: result.document });
-  });
+  }));
 
   router.patch('/admin/evidence/:id/scan-status', authService.requireAdmin, (req: AuthenticatedAdminRequest, res: Response) => {
     const role = req.adminUser?.role;
@@ -1271,7 +1272,7 @@ export function createInnovationRouter(deps: {
   });
 
   // Admin Governance Reviews & Research / Workshop / Community administration
-  router.post('/admin/governance/reviews', authService.requireAdmin, async (req: AuthenticatedAdminRequest, res: Response) => {
+  router.post('/admin/governance/reviews', authService.requireAdmin, asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
     const role = req.adminUser?.role;
     if (!role || !['super_admin', 'admin', 'auditor', 'operations_manager'].includes(role)) {
       res.status(403).json({ success: false, error: 'Insufficient role to record governance reviews.' });
@@ -1297,7 +1298,7 @@ export function createInnovationRouter(deps: {
       reviewedBy: req.adminUser!.email,
     });
     res.status(201).json({ success: true, review });
-  });
+  }));
 
   router.post('/admin/workshops', authService.requireAdmin, (req: AuthenticatedAdminRequest, res: Response) => {
     const role = req.adminUser?.role;
@@ -1347,7 +1348,7 @@ export function createInnovationRouter(deps: {
   router.post(
     '/admin/funding/applications',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'operations_manager', 'finance_officer', 'project_manager'].includes(role)) {
         res.status(403).json({ success: false, error: 'Insufficient role to draft funding applications.' });
@@ -1406,13 +1407,13 @@ export function createInnovationRouter(deps: {
       const body = { success: true, application: created.application };
       if (idempKey) repo.saveIdempotentResponse(`fnd:${idempKey}`, 201, body);
       res.status(201).json(body);
-    }
+    })
   );
 
   router.post(
     '/admin/funding/applications/:id/decision',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'finance_officer'].includes(role)) {
         res.status(403).json({
@@ -1449,7 +1450,7 @@ export function createInnovationRouter(deps: {
         })
         .catch(() => undefined);
       res.json({ success: true, application: result.application });
-    }
+    })
   );
 
   router.post(
@@ -1483,7 +1484,7 @@ export function createInnovationRouter(deps: {
   router.post(
     '/admin/funding/awards',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'finance_officer'].includes(role)) {
         res.status(403).json({ success: false, error: 'Recording verified awards requires super_admin, admin, or finance_officer role.' });
@@ -1533,13 +1534,13 @@ export function createInnovationRouter(deps: {
         })
         .catch(() => undefined);
       res.status(201).json({ success: true, award: created.award });
-    }
+    })
   );
 
   router.post(
     '/admin/funding/awards/:id/expenditures',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'finance_officer'].includes(role)) {
         res.status(403).json({ success: false, error: 'Recording expenditures requires finance_officer, admin, or super_admin.' });
@@ -1568,13 +1569,13 @@ export function createInnovationRouter(deps: {
         })
         .catch(() => undefined);
       res.status(201).json({ success: true, award: result.award });
-    }
+    })
   );
 
   router.post(
     '/admin/partnerships',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin', 'operations_manager', 'sales_officer'].includes(role)) {
         res.status(403).json({ success: false, error: 'Insufficient role to create partnership records.' });
@@ -1606,13 +1607,13 @@ export function createInnovationRouter(deps: {
         notes,
       });
       res.status(201).json({ success: true, partnership });
-    }
+    })
   );
 
   router.patch(
     '/admin/partnerships/:id',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const role = req.adminUser?.role;
       if (!role || !['super_admin', 'admin'].includes(role)) {
         res.status(403).json({ success: false, error: 'Partnership verification updates require admin or super_admin.' });
@@ -1638,7 +1639,7 @@ export function createInnovationRouter(deps: {
         return;
       }
       res.json({ success: true, partnership: updated });
-    }
+    })
   );
 
   router.patch(
@@ -1678,7 +1679,7 @@ export function createInnovationRouter(deps: {
   router.post(
     '/admin/agents/:code/execute',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const prompt = sanitizePlainText(req.body?.prompt, 6000);
       const result = await agentService.executeAgent({
         agentCode: sanitizePlainText(req.params.code, 16),
@@ -1697,13 +1698,13 @@ export function createInnovationRouter(deps: {
       }
       const status = result.execution?.status === 'pending_approval' ? 202 : 200;
       res.status(status).json({ success: true, execution: result.execution });
-    }
+    })
   );
 
   router.post(
     '/admin/agents/executions/:id/decision',
     authService.requireAdmin,
-    async (req: AuthenticatedAdminRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedAdminRequest, res: Response) => {
       const decisionRaw = sanitizePlainText(req.body?.decision, 20);
       if (!['approve', 'reject', 'cancel'].includes(decisionRaw)) {
         res.status(400).json({ success: false, error: 'decision must be approve, reject, or cancel.' });
@@ -1726,7 +1727,7 @@ export function createInnovationRouter(deps: {
         return;
       }
       res.json({ success: true, execution: result.execution });
-    }
+    })
   );
 
   router.post(

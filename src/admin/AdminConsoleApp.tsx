@@ -1,3 +1,4 @@
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -928,7 +929,7 @@ export const AdminConsoleApp: React.FC = () => {
               !currentModuleMeta.requiredPermission ||
               !Array.isArray(adminProfile.permissions) ||
               adminProfile.permissions.includes(currentModuleMeta.requiredPermission)) && (
-            <>
+            <ErrorBoundary key={activeModule} label={currentModuleMeta.label}>
           {activeModule === 'dashboard' && (
             <div className="space-y-6">
               <div className="border-b border-slate-800 pb-4">
@@ -1192,7 +1193,7 @@ export const AdminConsoleApp: React.FC = () => {
               onNotify={setStatusBanner}
             />
           )}
-            </>
+            </ErrorBoundary>
           )}
         </main>
       </div>

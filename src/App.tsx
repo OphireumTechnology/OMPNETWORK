@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './components/ErrorBoundary';
 import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
@@ -130,7 +131,9 @@ export default function App() {
           </div>
         }
       >
-        <ClientPortalApp />
+        <ErrorBoundary label="Client Portal">
+          <ClientPortalApp />
+        </ErrorBoundary>
       </Suspense>
     );
   }
@@ -148,7 +151,9 @@ export default function App() {
           </div>
         }
       >
-        <AdminConsoleApp />
+        <ErrorBoundary label="Admin Console">
+          <AdminConsoleApp />
+        </ErrorBoundary>
       </Suspense>
     );
   }
@@ -165,7 +170,9 @@ export default function App() {
           </div>
         }
       >
-        <LegalPagesApp />
+        <ErrorBoundary label="Legal Center">
+          <LegalPagesApp />
+        </ErrorBoundary>
       </Suspense>
     );
   }
@@ -183,7 +190,9 @@ export default function App() {
           </div>
         }
       >
-        <InnovationNetworkApp />
+        <ErrorBoundary label="Innovation Network">
+          <InnovationNetworkApp />
+        </ErrorBoundary>
       </Suspense>
     );
   }
