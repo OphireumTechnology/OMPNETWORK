@@ -89,6 +89,7 @@ export class ResendEmailTransport implements EmailTransport {
           subject: params.subject,
           html: params.html,
           text: params.text,
+          reply_to: mailbox,
         }),
       });
 
@@ -100,10 +101,10 @@ export class ResendEmailTransport implements EmailTransport {
         };
       }
 
-      return {
-        status: 'sent',
-        providerReference: typeof payload?.id === 'string' ? payload.id : undefined,
-      };
+      if (typeof payload?.id !== 'string' || !payload.id.trim()) {
+        return { status: 'failed', error: 'Provider response did not include a message ID.' };
+      }
+      return { status: 'sent', providerReference: payload.id };
     } catch (err: any) {
       return {
         status: 'failed',
@@ -145,6 +146,18 @@ export class TransactionalEmailService {
     // Duplicate-send guard: never re-dispatch messages already accepted by provider or confirmed delivered
     if (this.isAlreadyDispatchedOrDelivered(item.status)) {
       return item.status;
+    }
+
+    // Security tokens are intentionally never persisted. A retry must request a fresh token,
+    // rather than sending a branded but unusable redacted credential.
+    if (!transientBody && /\[REDACTED_(?:VERIFICATION|RECOVERY)_TOKEN\]/.test(item.textBody)) {
+      await this.db.updateOutboxStatus(item.id, {
+        status: 'failed',
+        deliveryAttempts: TransactionalEmailService.MAX_DELIVERY_ATTEMPTS,
+        lastError: 'A fresh verification or recovery request is required.',
+        nextRetryAt: null,
+      });
+      return 'failed';
     }
 
     const attemptNumber = item.deliveryAttempts + 1;
