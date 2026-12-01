@@ -6,25 +6,38 @@ import { COMPANY_CONFIG } from '../../data/companyConfig';
 import { BRAND_ASSETS } from '../../data/brandAssets';
 
 function renderOfficialEmailHeader(subtitle: string): string {
-  return `
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-bottom:1px solid #1E293B;padding-bottom:16px;margin-bottom:20px;">
-      <tr>
-        <td width="56" valign="middle" style="padding-right:12px;">
-          <img
-            src="${escapeHtml(BRAND_ASSETS.hostedPrimaryLogoUrl)}"
-            alt="${escapeHtml(BRAND_ASSETS.altText)}"
-            width="48"
-            height="48"
-            style="display:block;width:48px;height:48px;border-radius:9999px;border:1.5px solid #D4AF37;object-fit:cover;background:#ffffff;"
-          />
-        </td>
-        <td valign="middle">
-          <div style="font-size:16px;font-weight:700;letter-spacing:0.04em;color:#FFFFFF;margin:0;">OPHIREUM MULTIMEDIA PRODUCTION</div>
-          <div style="font-size:12px;color:#00C2C7;margin-top:2px;">${escapeHtml(subtitle)}</div>
-        </td>
-      </tr>
-    </table>
-  `;
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-family:Arial,sans-serif;">
+    <tr><td align="center" bgcolor="#FFFFFF" style="padding:24px;"><img src="${escapeHtml(BRAND_ASSETS.hostedPrimaryLogoUrl)}" alt="${escapeHtml(BRAND_ASSETS.altText)}" width="120" height="120" style="display:block;width:120px;height:120px;border:0;"></td></tr>
+    <tr><td align="center" bgcolor="#111827" style="padding:24px;color:#FFFFFF;font-size:18px;font-weight:bold;">${escapeHtml(COMPANY_CONFIG.name)}<p style="color:#00C2C7;font-size:13px;">OPHIREUM NETWORK</p><p style="font-size:12px;">${escapeHtml(subtitle)}</p></td></tr>
+    <tr><td bgcolor="#D4AF37" height="3"></td></tr><tr><td bgcolor="#00C2C7" height="3"></td></tr>
+  </table>`;
+}
+
+function renderOfficialEmailFooter(): string {
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-family:Arial,sans-serif;">
+    <tr><td bgcolor="#F3F4F6" style="padding:24px;color:#111827;font-size:13px;line-height:1.6;">
+    <strong>OFFICE OF CORPORATE COMMUNICATIONS</strong><br>
+    ${escapeHtml(COMPANY_CONFIG.name)}<br>OPHIREUM NETWORK<br>
+    DTI business name registration · Republic of the Philippines<br>
+    Registration validity: ${escapeHtml(COMPANY_CONFIG.dti.validity)}<br>
+    ${escapeHtml(COMPANY_CONFIG.address.fullFormatted)}<br>
+    <a href="tel:+639179668814">${escapeHtml(COMPANY_CONFIG.mobile)}</a><br>
+    <a href="mailto:contact@ophireummultimedia.com">contact@ophireummultimedia.com</a><br>
+    <a href="https://ophireummultimedia.com/">https://ophireummultimedia.com/</a>
+    </td></tr>
+    <tr><td bgcolor="#FFFFFF" style="padding:24px;color:#475569;font-size:12px;line-height:1.6;">
+    <strong>SECURITY &amp; CONFIDENTIALITY</strong><p>Never disclose your password or verification codes in email replies. If this message was received in error, notify the sender and delete it.</p>
+    <p>Personal information is subject to applicable privacy requirements, including Republic Act No. 10173. An automated acknowledgment does not by itself constitute contractual acceptance, a financial commitment or confirmation of formal legal service.</p>
+    </td></tr>
+    <tr><td align="center" bgcolor="#111827" style="padding:20px;color:#FFFFFF;font-size:12px;">OPHIREUM NETWORK<br>All rights reserved.</td></tr>
+  </table>`;
+}
+
+export function renderCorporateAcknowledgment(): { html: string; text: string } {
+  return {
+    html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#F3F4F6"><tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;font-family:Arial,sans-serif;background:#FFFFFF;color:#111827;"><tr><td>${renderOfficialEmailHeader('Corporate Communications & Client Relations')}</td></tr><tr><td style="padding:28px;font-size:15px;line-height:1.6;"><h1 style="font-size:24px;">Official Acknowledgment of Correspondence</h1><p>Dear Valued Client or Business Partner,</p><p>Thank you for contacting OPHIREUM MULTIMEDIA PRODUCTION. We acknowledge receipt of your correspondence through our official communication channel. Your message will be reviewed by the appropriate department.</p><p>Our services include artificial intelligence, enterprise software, multimedia production, automation, digital transformation and innovation.</p><p><a href="https://ophireummultimedia.com/" style="display:inline-block;background:#111827;color:#FFFFFF;padding:14px 20px;text-decoration:none;">Visit our official website</a></p><p>Respectfully,<br>Office of Corporate Communications</p></td></tr><tr><td>${renderOfficialEmailFooter()}</td></tr></table></td></tr></table>`,
+    text: ['Official Acknowledgment of Correspondence', 'Thank you for contacting OPHIREUM MULTIMEDIA PRODUCTION. Your correspondence has been received for review.', COMPANY_CONFIG.name, COMPANY_CONFIG.address.fullFormatted, COMPANY_CONFIG.mobile, 'contact@ophireummultimedia.com', 'https://ophireummultimedia.com/', 'This acknowledgment does not by itself constitute contractual acceptance or confirmation of formal legal service.'].join('\\n')
+  };
 }
 
 export interface EmailSendResult {
@@ -83,7 +96,9 @@ export class ResendEmailTransport implements EmailTransport {
           subject: params.subject,
           html: params.html,
           text: params.text,
+          reply_to: 'contact@ophireummultimedia.com',
         }),
+        signal: AbortSignal.timeout(15000),
       });
 
       const payload = await response.json().catch(() => ({}));
@@ -656,16 +671,7 @@ export class TransactionalEmailService {
   }
 
   private buildPortalEmailHtml(headerSubtitle: string, bodyHtml: string): string {
-    return `
-      <div style="font-family:Inter,Arial,sans-serif;background:#0B1220;color:#E2E8F0;padding:24px;border-radius:12px;">
-        ${renderOfficialEmailHeader(headerSubtitle)}
-        ${bodyHtml}
-        <p style="font-size:12px;color:#94A3B8;border-top:1px solid #1E293B;padding-top:12px;margin-top:20px;">
-          OPHIREUM MULTIMEDIA PRODUCTION · ${escapeHtml(COMPANY_CONFIG.address.fullFormatted)}<br/>
-          Support &amp; Executive Contact: ${escapeHtml(COMPANY_CONFIG.mobile)}
-        </p>
-      </div>
-    `;
+    return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#F3F4F6"><tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#FFFFFF;color:#111827;font-family:Arial,sans-serif;"><tr><td>${renderOfficialEmailHeader(headerSubtitle)}</td></tr><tr><td style="padding:28px;font-size:15px;line-height:1.6;">${bodyHtml}</td></tr><tr><td>${renderOfficialEmailFooter()}</td></tr></table></td></tr></table>`;
   }
 
   private async enqueuePortalTransactionalEmail(input: {
@@ -825,7 +831,7 @@ export class TransactionalEmailService {
       notificationType: 'customer_confirmation',
       headerSubtitle: 'Project Stage Update',
       subject: `Project Update: ${input.projectTitle} [${input.projectReference}]`,
-      bodyHtml: `<p>Your project <strong>${escapeHtml(input.projectTitle)}</strong> (${escapeHtml(input.projectReference)}) has moved to stage: <strong style="color:#00C2C7;">${escapeHtml(input.newStage)}</strong>.</p>`,
+      bodyHtml: `<p>Your project <strong>${escapeHtml(input.projectTitle)}</strong> (${escapeHtml(input.projectReference)}) has moved to stage: <strong style="color:#087E83;">${escapeHtml(input.newStage)}</strong>.</p>`,
       textBody: `Project ${input.projectTitle} (${input.projectReference}) moved to stage: ${input.newStage}.`,
       correlationId: input.correlationId,
     });
@@ -878,7 +884,7 @@ export class TransactionalEmailService {
       notificationType: 'customer_confirmation',
       headerSubtitle: 'Support Ticket Update',
       subject: `Re: ${input.subject} [${input.ticketNumber}]`,
-      bodyHtml: `<p>Our support team responded to ticket <strong>${escapeHtml(input.ticketNumber)}</strong>:</p><blockquote style="background:#111827;border-left:3px solid #00C2C7;padding:12px;margin:12px 0;">${escapeHtml(input.replyPreview.slice(0, 600))}</blockquote>`,
+      bodyHtml: `<p>Our support team responded to ticket <strong>${escapeHtml(input.ticketNumber)}</strong>:</p><blockquote style="background:#F3F4F6;border-left:3px solid #00C2C7;padding:12px;margin:12px 0;">${escapeHtml(input.replyPreview.slice(0, 600))}</blockquote>`,
       textBody: `Support reply on ${input.ticketNumber}:\n\n${input.replyPreview.slice(0, 600)}`,
       correlationId: input.correlationId,
     });
