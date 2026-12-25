@@ -152,6 +152,21 @@ jobs:
   playwright-e2e:
     runs-on: ubuntu-latest
     needs: verify
+    # Disposable database for the persistence-dependent browser suite; no hosted credentials.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ophireum_ci
+          POSTGRES_PASSWORD: ophireum_ci_password
+          POSTGRES_DB: ophireum_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -175,7 +190,19 @@ jobs:
             npx playwright test e2e/public-and-ai.spec.ts --project=webkit-desktop --project=tablet --retries=0
           done
 
+      - name: Provision disposable PostgreSQL schema for persistent browser verification
+        env:
+          DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+        run: npm run db:migrate
+
       - name: Execute Playwright Multi-Browser Desktop, Tablet, Mobile & Navigation E2E Suite
+        env:
+          DATABASE_PROVIDER: postgres
+          DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+          PAPERCLIP_ENABLED: 'false'
+          PAPERCLIP_TASK_WRITES_ENABLED: 'false'
         run: npm run test:e2e
 
       - name: Upload compact Playwright JSON results summary
