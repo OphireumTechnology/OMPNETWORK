@@ -51,6 +51,7 @@ import {
 } from './ai/studioService';
 import { createAdminCommandRouter } from './routes/adminRoutes';
 import { createAiRouter } from './routes/aiRoutes';
+import { createPaperclipIntegrationRouter } from './routes/paperclipIntegrationRoutes';
 import { createLegalRouter } from './routes/legalRoutes';
 import type { Server as HttpServer } from 'http';
 import {
@@ -2923,6 +2924,9 @@ Tone & Voice Rules:
       geminiConfigured: Boolean(ai),
     })
   );
+
+  // Optional Paperclip integration: protected and non-executing; no external calls.
+  app.use('/api/ai/integrations/paperclip', createPaperclipIntegrationRouter(authService));
 
   app.use(
     '/api/ai',
