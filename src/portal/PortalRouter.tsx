@@ -33,7 +33,7 @@ export function isPortalRoute(pathname?: string): boolean {
 
 export function isAdminRoute(pathname?: string): boolean {
   const target = pathname ?? getCurrentPortalLocation().pathname;
-  return target === '/admin' || target.startsWith('/admin/');
+  return target === '/admin' || target.startsWith('/admin/') || /^\/paperclip\/?$/.test(target);
 }
 
 export function isLegalRoute(pathname?: string): boolean {
