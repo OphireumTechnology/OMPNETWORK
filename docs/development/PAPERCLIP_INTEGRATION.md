@@ -1,6 +1,6 @@
 # OMPNETWORK × Paperclip AI — Phase 2 (staging candidate)
 
-The website admin console exposes `/admin/paperclip` (GitHub Pages: `#/admin/paperclip`). Paperclip itself must run independently, not on the public website or inside the browser. OMP's 43-agent registry (A00–A24, I01–I18), workflow scheduler, RBAC and provider governance remain authoritative.
+The website admin console exposes `/admin/paperclip` (GitHub Pages: `#/admin/paperclip`). The direct website shortcut `/paperclip` resolves to the same protected admin module after deployment. Paperclip itself must run independently, not on the public website or inside the browser. OMP's 43-agent registry (A00–A24, I01–I18), workflow scheduler, RBAC and provider governance remain authoritative.
 
 ## 1. Hosted instance and API contract
 
