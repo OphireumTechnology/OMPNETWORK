@@ -117,7 +117,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U ophireum_ci -d ophireum_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -152,6 +152,21 @@ jobs:
   playwright-e2e:
     runs-on: ubuntu-latest
     needs: verify
+    # Disposable database for the persistence-dependent browser suite; no hosted credentials.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ophireum_ci
+          POSTGRES_PASSWORD: ophireum_ci_password
+          POSTGRES_DB: ophireum_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ophireum_ci -d ophireum_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -175,15 +190,46 @@ jobs:
             npx playwright test e2e/public-and-ai.spec.ts --project=webkit-desktop --project=tablet --retries=0
           done
 
+      - name: Provision disposable PostgreSQL schema for persistent browser verification
+        env:
+          DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+        run: npm run db:migrate
+
       - name: Execute Playwright Multi-Browser Desktop, Tablet, Mobile & Navigation E2E Suite
-        run: npm run test:e2e
+        env:
+          DATABASE_PROVIDER: postgres
+          DATABASE_URL: postgresql://ophireum_ci:ophireum_ci_password@127.0.0.1:5432/ophireum_test
+          DATABASE_SSL: 'false'
+          PAPERCLIP_ENABLED: 'false'
+          PAPERCLIP_TASK_WRITES_ENABLED: 'false'
+        # Each invocation starts a fresh app server so the production login
+        # rate limiter remains enabled without sharing buckets across browsers.
+        # Preserve all results and fail this step if any project fails.
+        run: |
+          mkdir -p playwright-full-results playwright-full-artifacts
+          failures=0
+          for project in chromium-desktop firefox-desktop webkit-desktop tablet mobile; do
+            echo "=== Full E2E: $project ==="
+            rm -f playwright-report/results.json
+            if ! npm run test:e2e -- --project="$project" --output="playwright-full-artifacts/$project"; then
+              failures=1
+            fi
+            if [ -f playwright-report/results.json ]; then
+              cp playwright-report/results.json "playwright-full-results/$project.json"
+            else
+              echo "::error::Missing JSON results for $project"
+              failures=1
+            fi
+          done
+          exit "$failures"
 
       - name: Upload compact Playwright JSON results summary
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: playwright-e2e-results-json
-          path: playwright-report/results.json
+          path: playwright-full-results/*.json
           if-no-files-found: ignore
 
       - name: Upload compact failure artifacts (traces, screenshots, voice diagnostics)
@@ -196,6 +242,10 @@ jobs:
             test-results/**/*.png
             test-results/**/*.json
             test-results/**/error-context.md
+            playwright-full-artifacts/**/trace.zip
+            playwright-full-artifacts/**/*.png
+            playwright-full-artifacts/**/*.json
+            playwright-full-artifacts/**/error-context.md
           if-no-files-found: ignore
 
   docker-railway-build:
