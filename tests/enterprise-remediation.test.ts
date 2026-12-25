@@ -16,6 +16,7 @@ import {
   CreateSolutionRequestInput,
   CreateAppointmentInput,
   NotFoundError,
+  DatabaseUnavailableError,
 } from '../src/server/db/types';
 import {
   generateTotpSecret,
@@ -335,6 +336,31 @@ test('GET /api/ready returns 503 when DB unconfigured and 200 when DB healthy; G
     assert.equal(readyJson.status, 'ready');
   } finally {
     await healthyServer.close();
+  }
+});
+
+test('Security overview returns a controlled 503 if audit persistence is unavailable, without terminating the API', async () => {
+  const prevSecret = process.env.ADMIN_SESSION_SECRET;
+  process.env.ADMIN_SESSION_SECRET = 'test-enterprise-session-secret-0123456789abcdef';
+  const db = new MockEnterpriseDatabase();
+  const authHelper = new AdminAuthService(db);
+  const token = authHelper.issueSessionToken(db.admins[0]);
+  db.listAuditLogs = async () => { throw new DatabaseUnavailableError('Audit persistence unavailable in regression fixture'); };
+  const server = await startTestServer(db);
+  try {
+    const response = await fetch(server.baseUrl + '/api/admin/security/overview', {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.success, false);
+    assert.equal(body.code, 'DATABASE_UNAVAILABLE');
+    const live = await fetch(server.baseUrl + '/healthz');
+    assert.equal(live.status, 200);
+  } finally {
+    await server.close();
+    if (prevSecret === undefined) delete process.env.ADMIN_SESSION_SECRET;
+    else process.env.ADMIN_SESSION_SECRET = prevSecret;
   }
 });
 
