@@ -35,6 +35,7 @@ import { apiUrl } from '../lib/apiClient';
 import { navigateToAppPath } from '../portal/PortalRouter';
 import { AdminInnovationWorkspace } from './AdminInnovationWorkspace';
 import { WorkforceCommandCenter } from './WorkforceCommandCenter';
+import { PaperclipIntegrationPanel } from './PaperclipIntegrationPanel';
 import {
   AppointmentsAdminModule,
   CatalogPimModule,
@@ -61,6 +62,7 @@ export type AdminModuleKey =
   | 'projects'
   | 'finance'
   | 'ai-workforce'
+  | 'paperclip'
   | 'innovation'
   | 'studio'
   | 'website'
@@ -90,6 +92,7 @@ const ADMIN_MODULES: NavModuleItem[] = [
   { key: 'finance', label: 'Financial Command', group: 'Commerce & Clients', icon: Wallet, requiredPermission: 'orders.read' },
   { key: 'projects', label: 'Client Projects', group: 'AI & Production', icon: FolderKanban, requiredPermission: 'projects.read' },
   { key: 'ai-workforce', label: 'AI Workforce (43)', group: 'AI & Production', icon: Bot, requiredPermission: 'ai.read' },
+  { key: 'paperclip', label: 'Paperclip AI Integration', group: 'AI & Production', icon: Server, requiredPermission: 'ai.read' },
   { key: 'innovation', label: 'Innovation Network', group: 'AI & Production', icon: Landmark, requiredPermission: 'ai.read' },
   { key: 'studio', label: 'Multimedia Studio', group: 'AI & Production', icon: Film, requiredPermission: 'ai.read' },
   { key: 'website', label: 'Website CMS', group: 'Operations & Governance', icon: Globe, requiredPermission: 'website.content.write' },
@@ -1107,6 +1110,8 @@ export const AdminConsoleApp: React.FC = () => {
               onBanner={setStatusBanner}
             />
           )}
+
+          {activeModule === 'paperclip' && <PaperclipIntegrationPanel adminFetch={adminFetch} />}
 
           {activeModule === 'innovation' && (
             <AdminInnovationWorkspace adminFetch={adminFetch} onBanner={setStatusBanner} />
