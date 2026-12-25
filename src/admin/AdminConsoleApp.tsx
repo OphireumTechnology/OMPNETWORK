@@ -113,6 +113,10 @@ export type ResolvedAdminRoute =
 export function resolveAdminRouteFromPath(pathname: string, hash = ''): ResolvedAdminRoute {
   const hashPath = hash.startsWith('#/') ? hash.slice(1) : '';
   const rawPath = (hashPath || pathname || '/admin').split('?')[0].replace(/\/+$/, '') || '/admin';
+  // Public URL shortcut resolves to the same protected module, never a public console.
+  if (rawPath === '/paperclip') {
+    return { kind: 'module', module: 'paperclip', path: '/admin/paperclip' };
+  }
   if (rawPath === '/admin') {
     return { kind: 'module', module: 'dashboard', path: '/admin/dashboard' };
   }
