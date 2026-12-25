@@ -2925,8 +2925,11 @@ Tone & Voice Rules:
     })
   );
 
-  // Optional Paperclip integration: protected and non-executing; no external calls.
-  app.use('/api/ai/integrations/paperclip', createPaperclipIntegrationRouter(authService));
+  // Optional, separately hosted Paperclip connector. Writes disabled unless explicitly commissioned.
+  app.use('/api/ai/integrations/paperclip', createPaperclipIntegrationRouter(authService, {
+    pool: sharedPgPool,
+    governance: aiGovernance,
+  }));
 
   app.use(
     '/api/ai',
